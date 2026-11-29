@@ -2,6 +2,7 @@
 //! trained by stochastic gradient descent on a softmax / cross-entropy loss.
 const std = @import("std");
 const Io = std.Io;
+const model_file = @import("model_file.zig");
 
 /// Activation function of a hidden layer.
 pub const Activation = enum(u8) {
@@ -600,130 +601,23 @@ pub fn NetworkOf(comptime Float: type) type {
             self.applyGradients(input, learning_rate);
         }
 
-        // ---- saving and loading ----
-        //
-        // File format (all integers little-endian):
-        //   magic            4 bytes  "NNZ1"
-        //   float bits       u8       32 or 64
-        //   input shape      3 x u32  channels, height, width
-        //   hidden layers    u32      number of hidden layers
-        //   per hidden layer:  kind u8, size u32, kernel u32, activation u8
-        //   output size      u32
-        //   per layer (hidden layers, then the output layer):
-        //     weights, then biases, as little-endian floats
-
-        const magic = "NNZ1";
+        // ---- saving and loading (see model_file.zig) ----
 
         /// Saves the architecture and parameters to a file in `dir`.
         pub fn saveToDir(self: *const Self, dir: Io.Dir, io: Io, file_name: []const u8) !void {
-            comptime std.debug.assert(@import("builtin").cpu.arch.endian() == .little);
-
-            const file = try dir.createFile(io, file_name, .{ .truncate = true });
-            defer file.close(io);
-            var write_buffer: [4096]u8 = undefined;
-            var file_writer = file.writer(io, &write_buffer);
-            const writer = &file_writer.interface;
-
-            try writer.writeAll(magic);
-            try writer.writeByte(@bitSizeOf(Float));
-            try writeU32(writer, @intCast(self.input_shape.channels));
-            try writeU32(writer, @intCast(self.input_shape.height));
-            try writeU32(writer, @intCast(self.input_shape.width));
-            const hidden = self.hiddenLayers();
-            try writeU32(writer, @intCast(hidden.len));
-            for (hidden) |layer| {
-                try writer.writeByte(@backingInt(layer.kind));
-                try writeU32(writer, layer.spec.size);
-                try writeU32(writer, layer.spec.kernel);
-                try writer.writeByte(@backingInt(layer.activation));
-            }
-            try writeU32(writer, @intCast(self.outputSize()));
-            for (self.layers) |layer| {
-                try writer.writeAll(std.mem.sliceAsBytes(layer.weights));
-                try writer.writeAll(std.mem.sliceAsBytes(layer.biases));
-            }
-            try writer.flush();
+            return model_file.save(Float, self, dir, io, file_name);
         }
 
         /// Loads a network saved by `saveToDir`. The architecture comes from
         /// the file. The caller owns the result.
         pub fn loadFromDir(allocator: std.mem.Allocator, dir: Io.Dir, io: Io, file_name: []const u8) !Self {
-            const file = try dir.openFile(io, file_name, .{});
-            defer file.close(io);
-            var read_buffer: [4096]u8 = undefined;
-            var file_reader = file.reader(io, &read_buffer);
-            const reader = &file_reader.interface;
-
-            const file_magic = reader.takeArray(magic.len) catch return error.InvalidModelFile;
-            if (!std.mem.eql(u8, file_magic, magic)) return error.InvalidModelFile;
-            const float_bits = reader.takeByte() catch return error.InvalidModelFile;
-            if (float_bits != @bitSizeOf(Float)) return error.UnsupportedFloatType;
-
-            const input_shape: Shape = .{
-                .channels = try readU32(reader),
-                .height = try readU32(reader),
-                .width = try readU32(reader),
-            };
-            if (input_shape.channels > 1 << 20 or input_shape.height > 1 << 20 or input_shape.width > 1 << 20) {
-                return error.InvalidModelFile;
-            }
-            const hidden_count = try readU32(reader);
-            if (hidden_count > max_hidden_layers) return error.InvalidModelFile;
-            var specs: [max_hidden_layers]LayerSpec = undefined;
-            for (specs[0..hidden_count]) |*spec| {
-                const kind_byte = reader.takeByte() catch return error.InvalidModelFile;
-                const kind = std.enums.fromInt(LayerKind, kind_byte) orelse return error.InvalidModelFile;
-                const size = try readU32(reader);
-                const kernel = try readU32(reader);
-                const activation_byte = reader.takeByte() catch return error.InvalidModelFile;
-                const activation = std.enums.fromInt(Activation, activation_byte) orelse return error.InvalidModelFile;
-                spec.* = .{ .kind = kind, .size = size, .kernel = kernel, .activation = activation };
-            }
-            const output_size = try readU32(reader);
-
-            var network = Self.initShaped(allocator, input_shape, specs[0..hidden_count], output_size, 0) catch |err| switch (err) {
-                error.InvalidArchitecture => return error.InvalidModelFile,
-                else => |e| return e,
-            };
-            errdefer network.deinit();
-            for (network.layers) |layer| {
-                reader.readSliceAll(std.mem.sliceAsBytes(layer.weights)) catch return error.InvalidModelFile;
-                reader.readSliceAll(std.mem.sliceAsBytes(layer.biases)) catch return error.InvalidModelFile;
-            }
-            for (network.layers) |layer| {
-                for (layer.weights) |w| if (!std.math.isFinite(w)) return error.InvalidModelFile;
-                for (layer.biases) |b| if (!std.math.isFinite(b)) return error.InvalidModelFile;
-            }
-            return network;
+            return model_file.load(Float, allocator, dir, io, file_name);
         }
+
         /// Loads a model in the text format used by earlier versions of this
-        /// program: one decimal number per line, for a 784-32-64-10 ReLU
-        /// network, ordered weights1, weights2, weights3, biases1, biases2,
-        /// biases3.
+        /// program. The caller owns the result.
         pub fn loadLegacyText(allocator: std.mem.Allocator, dir: Io.Dir, io: Io, file_name: []const u8) !Self {
-            const file = try dir.openFile(io, file_name, .{});
-            defer file.close(io);
-            var read_buffer: [4096]u8 = undefined;
-            var file_reader = file.reader(io, &read_buffer);
-            const reader = &file_reader.interface;
-
-            const hidden = [_]LayerSpec{ .{ .size = 32 }, .{ .size = 64 } };
-            var network = try Self.initShaped(allocator, .{ .channels = 1, .height = 28, .width = 28 }, &hidden, 10, 0);
-            errdefer network.deinit();
-
-            const arrays = [_][]Float{
-                network.layers[0].weights, network.layers[1].weights, network.layers[2].weights,
-                network.layers[0].biases,  network.layers[1].biases,  network.layers[2].biases,
-            };
-            for (arrays) |array| {
-                for (array) |*value| {
-                    const line = (reader.takeDelimiter('\n') catch return error.InvalidModelFile) orelse
-                        return error.InvalidModelFile;
-                    value.* = std.fmt.parseFloat(Float, std.mem.trimEnd(u8, line, "\r")) catch
-                        return error.InvalidModelFile;
-                }
-            }
-            return network;
+            return model_file.loadLegacyText(Float, allocator, dir, io, file_name);
         }
 
         // ---- numeric helpers ----
@@ -799,17 +693,6 @@ pub fn NetworkOf(comptime Float: type) type {
     };
 }
 
-fn writeU32(writer: *Io.Writer, value: u32) !void {
-    var bytes: [4]u8 = undefined;
-    std.mem.writeInt(u32, &bytes, value, .little);
-    try writer.writeAll(&bytes);
-}
-
-fn readU32(reader: *Io.Reader) !u32 {
-    const bytes = reader.takeArray(4) catch return error.InvalidModelFile;
-    return std.mem.readInt(u32, bytes, .little);
-}
-
 /// Parses a list of hidden layers separated by commas or spaces into `out`.
 /// An empty list means no hidden layers. Each item is one of:
 ///   32        a dense layer of 32 neurons
@@ -871,10 +754,12 @@ pub fn normalize(pixels: []const u8, out: []f32) void {
 //     *    |       *  .==============   .    --*--  .     *  .
 //  .     .    .    .   . . .      .        .   |   .    .  .
 
-// Run with `zig build test` from the project root so that `raw/` is found.
-
 const testing = std.testing;
-const mnist_loader = @import("mnist_loader.zig");
+
+test {
+    // Include the tests of the model file format.
+    _ = model_file;
+}
 
 const mnist_hidden = [_]LayerSpec{ .{ .size = 32 }, .{ .size = 64 } };
 
@@ -1166,116 +1051,4 @@ test "a gradient step reduces the loss" {
     net.backpropagate(&input, 1, 0.05);
     net.forward(&input, 0.0, .Inference);
     try testing.expect(net.cost(1) < before);
-}
-
-test "save and load round-trip keeps architecture and parameters" {
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const hidden = [_]LayerSpec{ .{ .size = 9, .activation = .tanh }, .{ .size = 5, .activation = .leaky_relu } };
-    var net = try Network.init(testing.allocator, 20, &hidden, 4, 4);
-    defer net.deinit();
-    net.initializeParameters();
-    try net.saveToDir(tmp.dir, testing.io, "model");
-
-    var loaded = try Network.loadFromDir(testing.allocator, tmp.dir, testing.io, "model");
-    defer loaded.deinit();
-
-    try testing.expect(net.sameArchitecture(&loaded));
-    try testing.expectEqual(Activation.tanh, loaded.layers[0].activation);
-    try testing.expectEqual(Activation.leaky_relu, loaded.layers[1].activation);
-    for (net.layers, loaded.layers) |a, b| {
-        try testing.expectEqualSlices(f32, a.weights, b.weights);
-        try testing.expectEqualSlices(f32, a.biases, b.biases);
-    }
-
-    // A convolutional network round-trips too.
-    const image: Shape = .{ .channels = 1, .height = 10, .width = 10 };
-    const conv_hidden = [_]LayerSpec{
-        .{ .kind = .conv, .size = 3, .kernel = 5, .activation = .tanh },
-        .{ .kind = .max_pool, .size = 2 },
-        .{ .size = 7 },
-    };
-    var cnn = try Network.initShaped(testing.allocator, image, &conv_hidden, 4, 8);
-    defer cnn.deinit();
-    cnn.initializeParameters();
-    try cnn.saveToDir(tmp.dir, testing.io, "cnn");
-    var loaded_cnn = try Network.loadFromDir(testing.allocator, tmp.dir, testing.io, "cnn");
-    defer loaded_cnn.deinit();
-    try testing.expect(cnn.sameArchitecture(&loaded_cnn));
-    try testing.expect(loaded_cnn.matchesSpecs(&conv_hidden));
-    try testing.expect(loaded_cnn.input_shape.eql(image));
-    for (cnn.layers, loaded_cnn.layers) |a, b| {
-        try testing.expectEqualSlices(f32, a.weights, b.weights);
-        try testing.expectEqualSlices(f32, a.biases, b.biases);
-    }
-
-    var copy = try net.clone(testing.allocator);
-    defer copy.deinit();
-    try testing.expect(copy.sameArchitecture(&net));
-    try testing.expectEqualSlices(f32, net.layers[2].weights, copy.layers[2].weights);
-}
-
-test "files that are not models are rejected" {
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "text", .data = "0.5\n0.25\n" });
-    try testing.expectError(error.InvalidModelFile, Network.loadFromDir(testing.allocator, tmp.dir, testing.io, "text"));
-
-    // A valid header followed by too little data.
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "short", .data = "NNZ1\x20\x01\x00\x00\x00\x01\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00abcd" });
-    try testing.expectError(error.InvalidModelFile, Network.loadFromDir(testing.allocator, tmp.dir, testing.io, "short"));
-
-    try testing.expectError(error.FileNotFound, Network.loadFromDir(testing.allocator, tmp.dir, testing.io, "missing"));
-}
-
-test "the legacy text model loads and classifies test digits" {
-    const allocator = testing.allocator;
-    var net = try Network.loadLegacyText(allocator, Io.Dir.cwd(), testing.io, "mnist_model.bin");
-    defer net.deinit();
-
-    const images = try mnist_loader.loadImages(allocator, testing.io, "raw/t10k-images-idx3-ubyte");
-    defer images.deinit(allocator);
-    const labels = try mnist_loader.loadLabels(allocator, testing.io, "raw/t10k-labels-idx1-ubyte");
-    defer allocator.free(labels);
-
-    var input: [784]f32 = undefined;
-    var correct: usize = 0;
-    const count = 2000;
-    for (0..count) |i| {
-        normalize(images.get(i), &input);
-        net.forward(&input, 0.0, .Inference);
-        if (net.predict() == labels[i]) correct += 1;
-    }
-    try testing.expect(correct > count * 95 / 100);
-}
-
-test "training reduces the loss" {
-    const allocator = testing.allocator;
-
-    const images = try mnist_loader.loadImages(allocator, testing.io, "raw/train-images-idx3-ubyte");
-    defer images.deinit(allocator);
-    const labels = try mnist_loader.loadLabels(allocator, testing.io, "raw/train-labels-idx1-ubyte");
-    defer allocator.free(labels);
-
-    var net = try Network.init(allocator, 784, &mnist_hidden, 10, 6);
-    defer net.deinit();
-    net.initializeParameters();
-
-    const samples = 4000;
-    const window = 1000;
-    var first_loss: f32 = 0.0;
-    var last_loss: f32 = 0.0;
-    var input: [784]f32 = undefined;
-    for (0..samples) |i| {
-        normalize(images.get(i), &input);
-        net.forward(&input, 0.0, .Training);
-        if (i < window) first_loss += net.cost(labels[i]);
-        if (i >= samples - window) last_loss += net.cost(labels[i]);
-        net.backpropagate(&input, labels[i], 1.6e-3);
-    }
-
-    try testing.expect(std.math.isFinite(last_loss));
-    try testing.expect(last_loss < first_loss * 0.6);
 }

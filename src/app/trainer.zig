@@ -2,9 +2,9 @@
 //! the user interface stays responsive, and exposes progress to the UI thread.
 const std = @import("std");
 const Io = std.Io;
-const nn = @import("nn.zig");
+const nn = @import("nn");
 const Network = nn.Network;
-const mnist_loader = @import("mnist_loader.zig");
+const mnist_loader = @import("data").mnist;
 
 const Atomic = std.atomic.Value;
 

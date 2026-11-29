@@ -2,10 +2,10 @@
 //! points in the plane while the decision boundary is drawn as it forms.
 const std = @import("std");
 const c = @import("sdl");
-const nn = @import("nn.zig");
-const playground = @import("playground.zig");
+const nn = @import("nn");
+const playground = @import("../playground.zig");
 const Session = playground.Session;
-const ui_mod = @import("ui.zig");
+const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
 const Color = ui_mod.Color;

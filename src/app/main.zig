@@ -1,10 +1,11 @@
 const std = @import("std");
 const Io = std.Io;
 const c = @import("sdl");
-const mnist_loader = @import("mnist_loader.zig");
-const DigitsView = @import("digits_view.zig").DigitsView;
-const WeightsView = @import("weights_view.zig").WeightsView;
-const PlaygroundView = @import("playground_view.zig").PlaygroundView;
+const mnist_loader = @import("data").mnist;
+const ModelSession = @import("model_session.zig").ModelSession;
+const DigitsView = @import("views/digits_view.zig").DigitsView;
+const WeightsView = @import("views/weights_view.zig").WeightsView;
+const PlaygroundView = @import("views/playground_view.zig").PlaygroundView;
 const ui_mod = @import("ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
@@ -40,6 +41,7 @@ const App = struct {
     renderer: *c.SDL_Renderer,
     ui: *Ui,
     tab: Tab = .digits,
+    session: *ModelSession,
     digits: *DigitsView,
     weights: *WeightsView,
     playground: *PlaygroundView,
@@ -49,7 +51,7 @@ const App = struct {
         switch (event.type) {
             c.SDL_QUIT => self.quit = true,
             c.SDL_KEYDOWN => if (!self.ui.hasFocus()) switch (event.key.keysym.sym) {
-                c.SDLK_ESCAPE => if (!self.digits.isBusy()) {
+                c.SDLK_ESCAPE => if (!self.session.isBusy()) {
                     self.quit = true;
                 },
                 c.SDLK_SPACE => if (self.tab == .playground) self.playground.toggleRunning(self.ui),
@@ -83,6 +85,7 @@ const App = struct {
             var event: c.SDL_Event = undefined;
             while (c.SDL_PollEvent(&event) != 0) self.handleEvent(&event);
 
+            if (self.session.update()) |model_event| self.digits.modelEvent(model_event);
             self.digits.update();
             self.playground.update();
 
@@ -90,7 +93,7 @@ const App = struct {
             self.drawTabBar();
             switch (self.tab) {
                 .digits => self.digits.draw(self.ui),
-                .weights => self.weights.draw(self.ui, self.digits),
+                .weights => self.weights.draw(self.ui, self.session),
                 .playground => self.playground.draw(self.ui),
             }
             self.ui.endFrame();
@@ -196,12 +199,15 @@ pub fn main(init: std.process.Init) !void {
     io.random(std.mem.asBytes(&seed));
     var seed_prng = std.Random.DefaultPrng.init(seed);
 
-    var digits = DigitsView.init(allocator, io, renderer, .{
+    var session = try ModelSession.init(allocator, io, .{
         .train_images = train_images,
         .train_labels = train_labels,
         .test_images = test_images,
         .test_labels = test_labels,
-    }, seed_prng.random().int(u64)) catch |err| switch (err) {
+    });
+    defer session.deinit();
+
+    var digits = DigitsView.init(allocator, renderer, &session, seed_prng.random().int(u64)) catch |err| switch (err) {
         error.SdlFailed => return sdlFailure("Could not create a texture"),
         else => |e| return e,
     };
@@ -222,6 +228,7 @@ pub fn main(init: std.process.Init) !void {
     var app: App = .{
         .renderer = renderer,
         .ui = &ui,
+        .session = &session,
         .digits = &digits,
         .weights = &weights,
         .playground = &playground,

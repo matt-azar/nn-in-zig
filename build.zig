@@ -12,20 +12,42 @@ pub fn build(b: *std.Build) void {
         "Optimization mode: debug, safe, fast or small (default: fast)",
     ) orelse std.builtin.Optimize.fast;
 
+    // The neural network library. It depends on nothing but the standard
+    // library, and other projects can import it as the "nn" module.
+    const nn = b.addModule("nn", .{
+        .root_source_file = b.path("src/nn/nn.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    // Datasets: the MNIST loader and generated point sets.
+    const data = b.addModule("data", .{
+        .root_source_file = b.path("src/data/data.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const library_imports = [_]std.Build.Module.Import{
+        .{ .name = "nn", .module = nn },
+        .{ .name = "data", .module = data },
+    };
+
+    // The application: a window for training and trying out networks.
     const exe = b.addExecutable(.{
         .name = "nn-in-zig",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
+            .root_source_file = b.path("src/app/main.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
+            .imports = &library_imports,
         }),
     });
 
     // The UI is built on SDL2. Its C headers are translated to Zig and
     // imported as the "sdl" module.
     const sdl_bindings = b.addTranslateC(.{
-        .root_source_file = b.path("src/sdl.h"),
+        .root_source_file = b.path("src/app/sdl.h"),
         .target = target,
         .optimize = optimize,
     });
@@ -80,7 +102,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
 
     // `zig build run`. Runs from the project root so that the relative paths
-    // `raw/...` and `mnist_model.bin` resolve.
+    // `raw/...` and the model files resolve.
     const run_cmd = if (run_bundle) |bundle| blk: {
         const run = std.Build.Step.Run.create(b, "run nn-in-zig");
         run.addFileArg(bundle.addCopyFile(exe.getEmittedBin(), "nn-in-zig.exe"));
@@ -93,19 +115,23 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run the app");
     run_step.dependOn(&run_cmd.step);
 
-    // `zig build test`. The tests cover the pure-Zig modules and do not need
-    // SDL2. They read the MNIST files in `raw/`, so they also run from the
-    // project root.
+    // `zig build test`. None of the tests need SDL2. Some read the MNIST
+    // files in `raw/`, so they run from the project root.
     const test_step = b.step("test", "Run unit tests");
-    for ([_][]const u8{ "src/nn.zig", "src/mnist_loader.zig", "src/preprocess.zig", "src/canvas.zig", "src/trainer.zig", "src/playground.zig" }) |path| {
-        const unit_tests = b.addTest(.{
-            .root_module = b.createModule(.{
-                .root_source_file = b.path(path),
-                .target = target,
-                .optimize = optimize,
-            }),
-        });
-        const run_unit_tests = b.addRunArtifact(unit_tests);
+    var test_modules: std.ArrayList(*std.Build.Module) = .empty;
+    test_modules.append(b.graph.arena, nn) catch @panic("OOM");
+    test_modules.append(b.graph.arena, data) catch @panic("OOM");
+    // The parts of the application that do not touch the window.
+    for ([_][]const u8{ "canvas.zig", "preprocess.zig", "trainer.zig", "playground.zig" }) |file| {
+        test_modules.append(b.graph.arena, b.createModule(.{
+            .root_source_file = b.path(b.fmt("src/app/{s}", .{file})),
+            .target = target,
+            .optimize = optimize,
+            .imports = &library_imports,
+        })) catch @panic("OOM");
+    }
+    for (test_modules.items) |module| {
+        const run_unit_tests = b.addRunArtifact(b.addTest(.{ .root_module = module }));
         run_unit_tests.setCwd(b.path("."));
         test_step.dependOn(&run_unit_tests.step);
     }
