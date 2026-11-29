@@ -1,4 +1,5 @@
 const std = @import("std");
+const Io = std.Io;
 const mnist_loader = @import("mnist_loader.zig");
 
 /// Neural network with two hidden layers.
@@ -27,26 +28,22 @@ pub const Network = struct {
     /// Random number generator used for initialization and dropout.
     prng: std.Random.DefaultPrng,
 
-    /// Returns a network with all weights and biases set to zero and a
-    /// randomly seeded random number generator.
-    pub fn init() Network {
-        return initSeeded(std.crypto.random.int(u64));
-    }
-
-    /// Like `init`, but with a fixed seed so that runs are reproducible.
-    pub fn initSeeded(seed: u64) Network {
+    /// Returns a network with all weights and biases set to zero. `seed`
+    /// seeds the random number generator used for initialization and
+    /// dropout; a fixed seed makes runs reproducible.
+    pub fn init(seed: u64) Network {
         return .{
-            .weights1 = [_]f64{0} ** (image_size * hidden_size1),
-            .weights2 = [_]f64{0} ** (hidden_size1 * hidden_size2),
-            .weights3 = [_]f64{0} ** (hidden_size2 * output_size),
-            .biases1 = [_]f64{0} ** hidden_size1,
-            .biases2 = [_]f64{0} ** hidden_size2,
-            .biases3 = [_]f64{0} ** output_size,
-            .hidden1 = [_]f64{0} ** hidden_size1,
-            .hidden2 = [_]f64{0} ** hidden_size2,
-            .output = [_]f64{0} ** output_size,
-            .mask1 = [_]f64{1} ** hidden_size1,
-            .mask2 = [_]f64{1} ** hidden_size2,
+            .weights1 = @splat(0),
+            .weights2 = @splat(0),
+            .weights3 = @splat(0),
+            .biases1 = @splat(0),
+            .biases2 = @splat(0),
+            .biases3 = @splat(0),
+            .hidden1 = @splat(0),
+            .hidden2 = @splat(0),
+            .output = @splat(0),
+            .mask1 = @splat(1),
+            .mask2 = @splat(1),
             .prng = std.Random.DefaultPrng.init(seed),
         };
     }
@@ -181,9 +178,9 @@ pub const Network = struct {
         target_label: u8,
         learning_rate: f64,
     ) void {
-        var output_delta = [_]f64{0} ** Network.output_size;
-        var hidden2_delta = [_]f64{0} ** Network.hidden_size2;
-        var hidden1_delta = [_]f64{0} ** Network.hidden_size1;
+        var output_delta: [Network.output_size]f64 = @splat(0);
+        var hidden2_delta: [Network.hidden_size2]f64 = @splat(0);
+        var hidden1_delta: [Network.hidden_size1]f64 = @splat(0);
 
         // Output layer deltas. For softmax with cross-entropy this is simply
         // (target - output).
@@ -248,18 +245,19 @@ pub const Network = struct {
     }
 
     /// Save the network's parameters to a file in your current working directory.
-    pub fn save(self: *const Network, file_name: []const u8) !void {
-        return self.saveToDir(std.fs.cwd(), file_name);
+    pub fn save(self: *const Network, io: Io, file_name: []const u8) !void {
+        return self.saveToDir(Io.Dir.cwd(), io, file_name);
     }
 
     /// Save the network's parameters to a file in `dir`.
     /// The format is one decimal number per line: weights1, weights2,
     /// weights3, biases1, biases2, biases3.
-    pub fn saveToDir(self: *const Network, dir: std.fs.Dir, file_name: []const u8) !void {
-        const file = try dir.createFile(file_name, .{ .truncate = true });
-        defer file.close();
-        var buffered = std.io.bufferedWriter(file.writer());
-        const writer = buffered.writer();
+    pub fn saveToDir(self: *const Network, dir: Io.Dir, io: Io, file_name: []const u8) !void {
+        const file = try dir.createFile(io, file_name, .{ .truncate = true });
+        defer file.close(io);
+        var write_buffer: [4096]u8 = undefined;
+        var file_writer = file.writer(io, &write_buffer);
+        const writer = &file_writer.interface;
 
         const arrays = [_][]const f64{
             &self.weights1, &self.weights2, &self.weights3,
@@ -272,21 +270,21 @@ pub const Network = struct {
                 try writer.print("{e}\n", .{value});
             }
         }
-        try buffered.flush();
+        try writer.flush();
     }
 
     /// Load the network's parameters from a file in your current working directory.
-    pub fn load(self: *Network, file_name: []const u8) !void {
-        return self.loadFromDir(std.fs.cwd(), file_name);
+    pub fn load(self: *Network, io: Io, file_name: []const u8) !void {
+        return self.loadFromDir(Io.Dir.cwd(), io, file_name);
     }
 
     /// Load the network's parameters from a file in `dir`.
-    pub fn loadFromDir(self: *Network, dir: std.fs.Dir, file_name: []const u8) !void {
-        const file = try dir.openFile(file_name, .{});
-        defer file.close();
-        var buffered = std.io.bufferedReader(file.reader());
-        const reader = buffered.reader();
-        var buffer: [64]u8 = undefined;
+    pub fn loadFromDir(self: *Network, dir: Io.Dir, io: Io, file_name: []const u8) !void {
+        const file = try dir.openFile(io, file_name, .{});
+        defer file.close(io);
+        var read_buffer: [4096]u8 = undefined;
+        var file_reader = file.reader(io, &read_buffer);
+        const reader = &file_reader.interface;
 
         const arrays = [_][]f64{
             &self.weights1, &self.weights2, &self.weights3,
@@ -294,10 +292,10 @@ pub const Network = struct {
         };
         for (arrays) |array| {
             for (array) |*value| {
-                const line = try reader.readUntilDelimiterOrEof(&buffer, '\n') orelse {
+                const line = try reader.takeDelimiter('\n') orelse {
                     return error.UnexpectedEndOfFile;
                 };
-                value.* = try std.fmt.parseFloat(f64, std.mem.trimRight(u8, line, "\r"));
+                value.* = try std.fmt.parseFloat(f64, std.mem.trimEnd(u8, line, "\r"));
             }
         }
     }
@@ -334,7 +332,7 @@ pub fn normalize(pixels: *const [Network.image_size]u8, out: *[Network.image_siz
 const testing = std.testing;
 
 test "weights and biases are initialized within their limits" {
-    var net = Network.initSeeded(1);
+    var net = Network.init(1);
     net.initializeWeights();
     net.initializeBiases();
 
@@ -349,11 +347,11 @@ test "weights and biases are initialized within their limits" {
 }
 
 test "forward pass produces a probability distribution" {
-    var net = Network.initSeeded(2);
+    var net = Network.init(2);
     net.initializeWeights();
     net.initializeBiases();
 
-    const input = [_]f64{0.5} ** Network.image_size;
+    const input: [Network.image_size]f64 = @splat(0.5);
     net.forward(&input, 0.0, .Inference);
 
     var sum: f64 = 0;
@@ -365,9 +363,9 @@ test "forward pass produces a probability distribution" {
 }
 
 test "dropout masks differ between passes and are disabled for inference" {
-    var net = Network.initSeeded(3);
+    var net = Network.init(3);
     net.initializeWeights();
-    const input = [_]f64{0.5} ** Network.image_size;
+    const input: [Network.image_size]f64 = @splat(0.5);
 
     net.forward(&input, 0.5, .Training);
     const first = net.mask2;
@@ -383,13 +381,13 @@ test "save and load round-trip" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    var net = Network.initSeeded(4);
+    var net = Network.init(4);
     net.initializeWeights();
     net.initializeBiases();
-    try net.saveToDir(tmp.dir, "model.bin");
+    try net.saveToDir(tmp.dir, testing.io, "model.bin");
 
-    var loaded = Network.initSeeded(5);
-    try loaded.loadFromDir(tmp.dir, "model.bin");
+    var loaded = Network.init(5);
+    try loaded.loadFromDir(tmp.dir, testing.io, "model.bin");
 
     try testing.expectEqualSlices(f64, &net.weights1, &loaded.weights1);
     try testing.expectEqualSlices(f64, &net.weights2, &loaded.weights2);
@@ -402,12 +400,12 @@ test "save and load round-trip" {
 test "training reduces the loss" {
     const allocator = testing.allocator;
 
-    const images = try mnist_loader.loadImages(allocator, "raw/train-images-idx3-ubyte");
+    const images = try mnist_loader.loadImages(allocator, testing.io, "raw/train-images-idx3-ubyte");
     defer images.deinit(allocator);
-    const labels = try mnist_loader.loadLabels(allocator, "raw/train-labels-idx1-ubyte");
+    const labels = try mnist_loader.loadLabels(allocator, testing.io, "raw/train-labels-idx1-ubyte");
     defer allocator.free(labels);
 
-    var net = Network.initSeeded(6);
+    var net = Network.init(6);
     net.initializeWeights();
     net.initializeBiases();
 

@@ -2,8 +2,21 @@
     .name = .nn_in_zig,
     .version = "0.0.0",
     .fingerprint = 0xc64c249611c2d294,
-    .minimum_zig_version = "0.14.0",
-    .dependencies = .{},
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .sdl2_windows = .{
+            // Official prebuilt SDL2 development libraries, only fetched when
+            // building for Windows.
+            .url = "https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-VC.zip",
+            .hash = "N-V-__8AAPeBbwHQqczCO3L7hol3iASuxRhNJG5lPZOgOACV",
+            .lazy = true,
+        },
+        .sdl2_ttf_windows = .{
+            .url = "https://github.com/libsdl-org/SDL_ttf/releases/download/release-2.24.0/SDL2_ttf-devel-2.24.0-VC.zip",
+            .hash = "N-V-__8AAFLRnQI6k0lsa9Oj40uBn0XNEEqGF38iQw24bJfU",
+            .lazy = true,
+        },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",

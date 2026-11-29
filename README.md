@@ -1,16 +1,17 @@
 # Neural Network in Zig
 
-Written in Zig 0.14.
+Written for Zig 0.17.1. Older Zig versions cannot build it; the language and build system changed incompatibly between releases.
 
 The program implements a simple neural network to classify handwritten digits from the MNIST dataset. It includes a primitive GUI for configuring the neural network's training options and it gives the user the option to draw digits in a popup window for classification. Results are printed to the console.
 
-The program was written and tested on Linux. I don't know if it will work without modifications on Windows or macOS.
+The program was written and tested on Linux. It also builds on Windows (x86_64). I don't know if it will work without modifications on macOS.
 
 ## Requirements
 
--   Zig 0.14
--   SDL2 and SDL2_ttf development libraries (on Debian/Ubuntu: `sudo apt install libsdl2-dev libsdl2-ttf-dev`)
--   A TrueType font. DejaVu Sans and Liberation Sans are found automatically in the usual system locations; to use another font, set the `NN_FONT` environment variable to the path of a `.ttf` file.
+-   Zig 0.17.1
+-   Linux: SDL2 and SDL2_ttf development libraries (on Debian/Ubuntu: `sudo apt install libsdl2-dev libsdl2-ttf-dev`)
+-   Windows: nothing else. The official prebuilt SDL2 and SDL2_ttf libraries are downloaded automatically on the first build, and the DLLs are placed next to the executable in `zig-out\bin`.
+-   A TrueType font. DejaVu Sans and Liberation Sans (Linux) and Arial (Windows, macOS) are found automatically in the usual system locations; to use another font, set the `NN_FONT` environment variable to the path of a `.ttf` file.
 
 ## Building and running
 
@@ -20,10 +21,10 @@ Open a terminal in the root directory of the project and run:
 zig build run
 ```
 
-The build defaults to `ReleaseSafe`. For faster training, use:
+The build defaults to the `safe` release mode. For faster training, use:
 
 ```bash
-zig build run -Doptimize=ReleaseFast
+zig build run -Doptimize=fast
 ```
 
 To run the unit tests:
@@ -59,4 +60,3 @@ The model is loaded from and saved to "mnist_model.bin" in the project root (des
 
 -   Improve the GUI. It's currently written in C using SDL2 and is very primitive.
 -   Allow the user to modify the neural network architecture (number of layers, number of neurons per layer, activation functions, etc.).
--   Build a Windows executable.

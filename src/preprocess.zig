@@ -39,13 +39,13 @@ pub fn centerByMass(image: *[size]u8) void {
 }
 
 test "blank image is unchanged" {
-    var image = [_]u8{0} ** size;
+    var image: [size]u8 = @splat(0);
     centerByMass(&image);
     for (image) |p| try std.testing.expectEqual(@as(u8, 0), p);
 }
 
 test "off-center blob is moved to the center" {
-    var image = [_]u8{0} ** size;
+    var image: [size]u8 = @splat(0);
     // 2x2 blob in the top-left corner.
     image[0] = 255;
     image[1] = 255;

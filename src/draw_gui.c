@@ -1,5 +1,5 @@
 #include "gui_options.h"
-#include <SDL2/SDL.h>
+#include <SDL.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -54,6 +54,8 @@ int draw_and_get_image(unsigned char *out_image) {
     SDL_Texture *texture = NULL;
     Uint32 *canvas = NULL;
 
+    // main() is defined in Zig rather than through SDL_main.
+    SDL_SetMainReady();
     if (SDL_Init(SDL_INIT_VIDEO) != 0)
         return DRAW_ERROR;
 
