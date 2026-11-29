@@ -2,7 +2,7 @@
 
 Written for Zig 0.17.1. Older Zig versions cannot build it; the language and build system changed incompatibly between releases.
 
-The program implements a simple neural network to classify handwritten digits from the MNIST dataset. It includes a primitive GUI for configuring the neural network's training options and it gives the user the option to draw digits in a popup window for classification. Results are printed to the console.
+The program implements a simple neural network to classify handwritten digits from the MNIST dataset. Everything happens in one window: you train or load a model on the left, draw a digit on the right, and the prediction updates as you draw.
 
 The program was written and tested on Linux. It also builds on Windows (x86_64). I don't know if it will work without modifications on macOS.
 
@@ -21,10 +21,10 @@ Open a terminal in the root directory of the project and run:
 zig build run
 ```
 
-The build defaults to the `safe` release mode. For faster training, use:
+The build defaults to the `fast` release mode, which turns off Zig's runtime safety checks (bounds, overflow). To keep those checks, use:
 
 ```bash
-zig build run -Doptimize=fast
+zig build run -Doptimize=safe
 ```
 
 To run the unit tests:
@@ -49,28 +49,36 @@ The script puts the libraries in a `deps` folder in the project root (ignored by
 
 ## Usage
 
-Upon running the program, a GUI window will appear where you can select a few training parameters for the neural network:
+The window has two halves.
 
--   `1` / `2`: load the pre-trained model, or train a new one.
--   `3` / `4`: draw a digit for classification, or skip drawing.
--   `Tab`: cycle through editing the number of epochs, editing the learning rate, and no field. The number keys only switch options while no field is being edited.
--   `Enter`: confirm. `Esc`: quit.
+**Model** (left)
 
-In the drawing window, draw with the left mouse button, press `C` to clear, `Enter` to classify the digit, or `Esc` to skip.
+-   Set the number of epochs (1 to 100) and the learning rate, then click **Train new model**. Click a field or press `Tab` to edit it; the `-` and `+` buttons step the number of epochs.
+-   Training runs in the background. A progress bar and a live loss curve show how it is going, and **Cancel** stops it and keeps the previous model.
+-   When training finishes, the accuracy on the 10,000 test images is shown and the model is saved to "mnist_model.bin" in the project root, overwriting the previous one. (Despite the name, it is a text file with one number per line.)
+-   **Load saved model** reads that file back. It is also loaded automatically at startup if it exists.
 
-After each run the program returns to the options window.
+**Draw a digit** (right)
 
-The model is loaded from and saved to "mnist_model.bin" in the project root (despite the name, it is a text file with one number per line). Every time you train the model, it will overwrite this file. Training the model takes less than a minute with a reasonable number of epochs (each epoch takes about 2 seconds on my machine).
+-   Draw with the left mouse button. The bars underneath show the probability the network gives each digit, updated as you draw.
+-   "Network input" shows what the network actually sees: the drawing scaled down to 28 x 28 pixels and centered like the MNIST digits.
+-   **Clear**, or the `C` key, wipes the canvas.
+
+`Esc` closes the program (or, while a field is being edited, stops editing).
+
+Each epoch takes about 2 seconds on my machine.
 
 ## Project layout
 
--   `src/main.zig`: program flow (training, testing, classifying a drawn digit).
+-   `src/main.zig`: the application window and program flow.
+-   `src/ui.zig`: a small widget layer (buttons, number fields, text) on top of SDL2.
+-   `src/canvas.zig`: the drawing canvas.
+-   `src/trainer.zig`: training, testing and model loading on a background thread.
 -   `src/nn.zig`: the neural network.
 -   `src/mnist_loader.zig`: loader for the MNIST files in `raw/`.
 -   `src/preprocess.zig`: centering of drawn digits.
--   `src/gui_options.c`, `src/draw_gui.c`: the SDL2 GUI.
+-   `src/sdl.h`: the SDL2 headers that the build translates to Zig.
 
 ## Todo list
 
--   Improve the GUI. It's currently written in C using SDL2 and is very primitive.
 -   Allow the user to modify the neural network architecture (number of layers, number of neurons per layer, activation functions, etc.).
