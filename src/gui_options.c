@@ -5,7 +5,46 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern int draw_and_get_image(unsigned char *out_image);
+#define FONT_SIZE 20
+
+// Which text field has keyboard focus.
+enum { FIELD_NONE = 0, FIELD_EPOCHS = 1, FIELD_LEARNING_RATE = 2 };
+
+/**
+ * Open a TrueType font. The NN_FONT environment variable takes precedence;
+ * otherwise a few common system locations are tried.
+ */
+static TTF_Font *open_font(void) {
+    static const char *const candidates[] = {
+        // Debian / Ubuntu
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        // Fedora
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+        // Arch
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+        // macOS
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/Library/Fonts/Arial.ttf",
+        // Windows
+        "C:\\Windows\\Fonts\\arial.ttf",
+    };
+
+    const char *override = getenv("NN_FONT");
+    if (override && override[0] != '\0') {
+        TTF_Font *font = TTF_OpenFont(override, FONT_SIZE);
+        if (font)
+            return font;
+    }
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+        TTF_Font *font = TTF_OpenFont(candidates[i], FONT_SIZE);
+        if (font)
+            return font;
+    }
+    return NULL;
+}
 
 /**
  * @brief Render text on the screen.
@@ -18,27 +57,46 @@ extern int draw_and_get_image(unsigned char *out_image);
  */
 static void render_text(SDL_Renderer *renderer, TTF_Font *font,
                         const char *text, int x, int y) {
+    if (text[0] == '\0')
+        return;
     SDL_Color color = {255, 255, 255, 255};
     SDL_Surface *surface = TTF_RenderText_Solid(font, text, color);
+    if (!surface)
+        return;
     SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, surface);
-    SDL_Rect dst = {x, y, surface->w, surface->h};
-    SDL_RenderCopy(renderer, texture, NULL, &dst);
+    if (texture) {
+        SDL_Rect dst = {x, y, surface->w, surface->h};
+        SDL_RenderCopy(renderer, texture, NULL, &dst);
+        SDL_DestroyTexture(texture);
+    }
     SDL_FreeSurface(surface);
-    SDL_DestroyTexture(texture);
 }
 
 /**
- * @brief Get user options from the GUI.
- *
- * @param out_opts Pointer to a GuiOptions struct to fill with user selections.
- * @return int 0 on success, non-zero on error.
+ * Append the characters of `text` that are valid for a numeric field to
+ * `target`, never writing more than `capacity` bytes (including the
+ * terminator). Text input events may contain several (multi-byte) characters.
  */
+static void append_numeric(char *target, size_t capacity, const char *text,
+                           int allow_decimal_point) {
+    size_t len = strlen(target);
+    for (const char *p = text; *p != '\0' && len + 1 < capacity; ++p) {
+        int is_digit = *p >= '0' && *p <= '9';
+        int is_point =
+            allow_decimal_point && *p == '.' && strchr(target, '.') == NULL;
+        if (is_digit || is_point) {
+            target[len++] = *p;
+            target[len] = '\0';
+        }
+    }
+}
+
 int gui_get_user_options(GuiOptions *out_opts) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0)
-        return 1;
+        return GUI_ERR_SDL;
     if (TTF_Init() != 0) {
         SDL_Quit();
-        return 2;
+        return GUI_ERR_SDL;
     }
     SDL_Window *window =
         SDL_CreateWindow("Program Options", SDL_WINDOWPOS_CENTERED,
@@ -46,34 +104,31 @@ int gui_get_user_options(GuiOptions *out_opts) {
     if (!window) {
         TTF_Quit();
         SDL_Quit();
-        return 3;
+        return GUI_ERR_SDL;
     }
     SDL_Renderer *renderer = SDL_CreateRenderer(window, -1, 0);
     if (!renderer) {
         SDL_DestroyWindow(window);
         TTF_Quit();
         SDL_Quit();
-        return 4;
+        return GUI_ERR_SDL;
     }
-    TTF_Font *font =
-        TTF_OpenFont("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 20);
+    TTF_Font *font = open_font();
     if (!font) {
         SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);
         TTF_Quit();
         SDL_Quit();
-        return 5;
+        return GUI_ERR_FONT;
     }
 
     int running = 1;
     int load_model = 0;
     int draw_digit = 1;
     int confirmed = 0;
-    int epochs = 5;                // Default epochs
-    float learning_rate = 0.0016f; // Default learning rate
-    char epoch_str[8] = "5";
-    char lr_str[16] = "0.0016";
-    int input_field = 0; // 0=none, 1=epochs, 2=lr
+    char epoch_str[8] = "5";    // Default epochs
+    char lr_str[16] = "0.0016"; // Default learning rate
+    int input_field = FIELD_NONE;
     SDL_StartTextInput();
     while (running) {
         SDL_Event event;
@@ -86,27 +141,19 @@ int gui_get_user_options(GuiOptions *out_opts) {
                     running = 0;
                     break;
                 case SDLK_RETURN:
+                case SDLK_KP_ENTER:
                     confirmed = 1;
                     running = 0;
                     break;
                 case SDLK_TAB:
-                    input_field = (input_field == 1) ? 2 : 1;
-                    break;
-                case SDLK_1:
-                    load_model = 1;
-                    break;
-                case SDLK_2:
-                    load_model = 0;
-                    break;
-                case SDLK_3:
-                    draw_digit = 1;
-                    break;
-                case SDLK_4:
-                    draw_digit = 0;
+                    // none -> epochs -> learning rate -> none
+                    input_field = (input_field + 1) % 3;
                     break;
                 case SDLK_BACKSPACE:
-                    if (input_field) {
-                        char *target = (input_field == 1) ? epoch_str : lr_str;
+                    if (input_field != FIELD_NONE) {
+                        char *target = (input_field == FIELD_EPOCHS)
+                                           ? epoch_str
+                                           : lr_str;
                         size_t len = strlen(target);
                         if (len > 0)
                             target[len - 1] = '\0';
@@ -115,60 +162,71 @@ int gui_get_user_options(GuiOptions *out_opts) {
                 default:
                     break;
                 }
-            } else if (event.type == SDL_TEXTINPUT && input_field) {
-                char *target = (input_field == 1) ? epoch_str : lr_str;
-                size_t len = strlen(target);
-                size_t max_len = (input_field == 1) ? sizeof(epoch_str) - 1
-                                                    : sizeof(lr_str) - 1;
-                if (len < max_len)
-                    strcat(target, event.text.text);
+            } else if (event.type == SDL_TEXTINPUT) {
+                if (input_field == FIELD_EPOCHS) {
+                    append_numeric(epoch_str, sizeof(epoch_str),
+                                   event.text.text, 0);
+                } else if (input_field == FIELD_LEARNING_RATE) {
+                    append_numeric(lr_str, sizeof(lr_str), event.text.text, 1);
+                } else {
+                    // The number keys only toggle options while no text
+                    // field is being edited; otherwise typing "10" epochs
+                    // would also change the options.
+                    switch (event.text.text[0]) {
+                    case '1':
+                        load_model = 1;
+                        break;
+                    case '2':
+                        load_model = 0;
+                        break;
+                    case '3':
+                        draw_digit = 1;
+                        break;
+                    case '4':
+                        draw_digit = 0;
+                        break;
+                    default:
+                        break;
+                    }
+                }
             }
         }
         SDL_SetRenderDrawColor(renderer, 30, 30, 30, 255);
         SDL_RenderClear(renderer);
-        render_text(renderer, font, "[1] Load Model", 30, 30);
+        render_text(renderer, font, "[1] Load Model", 50, 30);
         render_text(renderer, font, load_model ? "[X]" : "[ ]", 10, 30);
-        render_text(renderer, font, "[2] Train New", 30, 60);
+        render_text(renderer, font, "[2] Train New", 50, 60);
         render_text(renderer, font, !load_model ? "[X]" : "[ ]", 10, 60);
-        render_text(renderer, font, "Epochs:", 30, 110);
-        // render Epochs value, allow empty
-        if (strlen(epoch_str) > 0)
-            render_text(renderer, font, epoch_str, 120, 110);
-        else
-            render_text(renderer, font, " ", 120, 110);
-        if (input_field == 1)
-            render_text(renderer, font, "<-", 200, 110);
-        render_text(renderer, font, "Learning Rate:", 30, 150);
-        // render Learning Rate value, allow empty
-        if (strlen(lr_str) > 0)
-            render_text(renderer, font, lr_str, 180, 150);
-        else
-            render_text(renderer, font, " ", 180, 150);
-        if (input_field == 2)
-            render_text(renderer, font, "<-", 300, 150);
-        render_text(renderer, font, "[3] Draw Digit", 30, 200);
+        render_text(renderer, font, "Epochs:", 50, 110);
+        render_text(renderer, font, epoch_str, 140, 110);
+        if (input_field == FIELD_EPOCHS)
+            render_text(renderer, font, "<- editing", 230, 110);
+        render_text(renderer, font, "Learning Rate:", 50, 150);
+        render_text(renderer, font, lr_str, 200, 150);
+        if (input_field == FIELD_LEARNING_RATE)
+            render_text(renderer, font, "<- editing", 380, 150);
+        render_text(renderer, font, "[3] Draw Digit", 50, 200);
         render_text(renderer, font, draw_digit ? "[X]" : "[ ]", 10, 200);
-        render_text(renderer, font, "[4] Skip Drawing", 30, 230);
+        render_text(renderer, font, "[4] Skip Drawing", 50, 230);
         render_text(renderer, font, !draw_digit ? "[X]" : "[ ]", 10, 230);
-        render_text(renderer, font, "Tab: Switch Field, Enter: OK", 30, 350);
-        // Show key mappings for toggles
         render_text(renderer, font,
-                    "1=Load Model, 2=Train New, 3=Draw Digit, 4=Skip Drawing",
-                    30, 370);
+                    "Tab: edit Epochs / Learning Rate / done editing", 10,
+                    310);
+        render_text(renderer, font,
+                    "1-4: choose options (while not editing a field)", 10,
+                    335);
+        render_text(renderer, font, "Enter: OK    Esc: quit", 10, 360);
         SDL_RenderPresent(renderer);
         SDL_Delay(16);
     }
-    // After exiting the GUI loop, log selected options for debugging
     SDL_StopTextInput();
-    // printf("[Options selected] load_model=%d, draw_digit=%d, epochs=%s, "
-    //        "learning_rate=%s, confirmed=%d\n",
-    //        load_model, draw_digit, epoch_str, lr_str, confirmed);
+
     out_opts->load_model = load_model;
     out_opts->draw_digit = draw_digit;
     out_opts->epochs = atoi(epoch_str);
     out_opts->learning_rate = (float)atof(lr_str);
     out_opts->confirmed = confirmed;
-    memset(out_opts->digit_image, 0, 28 * 28);
+    memset(out_opts->digit_image, 0, sizeof(out_opts->digit_image));
 
     // Cleanup options GUI before launching draw GUI
     TTF_CloseFont(font);
@@ -179,10 +237,16 @@ int gui_get_user_options(GuiOptions *out_opts) {
 
     // Launch draw GUI if requested
     if (confirmed && draw_digit) {
-        if (draw_and_get_image(out_opts->digit_image) != 0) {
-            return 6;
+        switch (draw_and_get_image(out_opts->digit_image)) {
+        case DRAW_OK:
+            break;
+        case DRAW_CANCELLED:
+            out_opts->draw_digit = 0;
+            break;
+        default:
+            return GUI_ERR_DRAW;
         }
     }
 
-    return 0;
+    return GUI_OK;
 }
