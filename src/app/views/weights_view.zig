@@ -5,10 +5,10 @@
 //! update live while a model is training.
 const std = @import("std");
 const c = @import("sdl");
-const nn = @import("nn.zig");
+const nn = @import("nn");
 const Network = nn.Network;
-const DigitsView = @import("digits_view.zig").DigitsView;
-const ui_mod = @import("ui.zig");
+const ModelSession = @import("../model_session.zig").ModelSession;
+const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
 const Color = ui_mod.Color;
@@ -168,8 +168,8 @@ pub const WeightsView = struct {
 
     /// Picks up new weights: live copies while a model is training, the
     /// current model otherwise.
-    fn refresh(self: *WeightsView, digits: *DigitsView) void {
-        const trainer = digits.trainer;
+    fn refresh(self: *WeightsView, session: *ModelSession) void {
+        const trainer = session.trainer;
         if (trainer.isTraining()) {
             if (trainer.snapshot.peek()) |net| {
                 self.rebuild(net);
@@ -179,11 +179,11 @@ pub const WeightsView = struct {
             self.was_training = true;
             return;
         }
-        if (self.was_training or self.shown_generation != digits.generation) {
+        if (self.was_training or self.shown_generation != session.generation) {
             self.was_training = false;
             self.live = false;
-            self.shown_generation = digits.generation;
-            if (digits.net) |*net| {
+            self.shown_generation = session.generation;
+            if (session.net) |*net| {
                 self.rebuild(net);
             } else {
                 self.tile_count = 0;
@@ -192,8 +192,8 @@ pub const WeightsView = struct {
         }
     }
 
-    pub fn draw(self: *WeightsView, ui: *Ui, digits: *DigitsView) void {
-        self.refresh(digits);
+    pub fn draw(self: *WeightsView, ui: *Ui, session: *ModelSession) void {
+        self.refresh(session);
         var buffer: [128]u8 = undefined;
 
         ui.panel(card, theme.panel, theme.border);
@@ -211,7 +211,7 @@ pub const WeightsView = struct {
         ui.text(142, 128, "negative", .small, theme.text_dim);
 
         if (self.tile_count == 0) {
-            const reason = if (digits.net == null and !self.live)
+            const reason = if (session.net == null and !self.live)
                 "Train or load a model on the Digits tab to see its weights"
             else
                 "The first layer of this model has no weights to show";

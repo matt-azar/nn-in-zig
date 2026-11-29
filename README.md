@@ -80,7 +80,7 @@ Things to try: XOR with no hidden layers (a straight line cannot separate it), o
 
 ## The network
 
-`src/nn.zig` is self-contained and can be used on its own:
+The `nn` module in `src/nn/` depends only on the Zig standard library and can be used on its own:
 
 -   Any number of hidden layers, each with its own size and activation: fully connected, convolution (square kernel, stride 1, no padding) and max pooling. A softmax output layer with cross-entropy loss.
 -   Stochastic gradient descent, with optional dropout.
@@ -90,12 +90,20 @@ Things to try: XOR with no hidden layers (a straight line cannot separate it), o
 
 ## Project layout
 
--   `src/nn.zig`: the neural network.
--   `src/trainer.zig`: MNIST training, testing and model loading on a background thread.
--   `src/playground.zig`: the datasets and training loop of the playground.
--   `src/mnist_loader.zig`: loader for the MNIST files in `raw/`.
--   `src/canvas.zig`, `src/preprocess.zig`: the drawing canvas and the centering of drawn digits.
--   `src/main.zig`: the window and its tabs.
--   `src/digits_view.zig`, `src/weights_view.zig`, `src/playground_view.zig`: the three tabs.
--   `src/ui.zig`: a small widget layer (buttons, text fields, tabs) on top of SDL2.
--   `src/sdl.h`: the SDL2 headers that the build translates to Zig.
+The source is split into a library and an application. The library parts have no dependency on SDL2 or on each other's data.
+
+-   `src/nn/`: the neural network library, importable as the `nn` module.
+    -   `nn.zig`: layers, the network, training by backpropagation.
+    -   `model_file.zig`: the model file format.
+-   `src/data/`: datasets, importable as the `data` module.
+    -   `mnist_loader.zig`: loader for the MNIST files in `raw/`.
+    -   `points.zig`: the generated point sets of the playground.
+-   `src/app/`: the window.
+    -   `main.zig`: startup, the tab bar and the main loop.
+    -   `model_session.zig`: the MNIST model shared by the tabs.
+    -   `trainer.zig`: MNIST training, testing and model loading on a background thread.
+    -   `playground.zig`: training on the playground's point sets.
+    -   `canvas.zig`, `preprocess.zig`: the drawing canvas and the centering of drawn digits.
+    -   `ui.zig`: a small widget layer (buttons, text fields, tabs) on top of SDL2.
+    -   `views/`: one file per tab.
+    -   `sdl.h`: the SDL2 headers that the build translates to Zig.
