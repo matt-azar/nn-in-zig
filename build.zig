@@ -3,13 +3,14 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
 
-    // Training in debug mode is very slow, so default to the safe release
-    // mode. Override with e.g. `zig build -Doptimize=fast`.
+    // Training in debug mode is very slow, so default to a release mode.
+    // Use `zig build -Doptimize=safe` to keep bounds and overflow checks,
+    // or `-Doptimize=debug` for the quickest compile.
     const optimize = b.option(
         std.builtin.Optimize,
         "optimize",
-        "Optimization mode: debug, safe, fast or small (default: safe)",
-    ) orelse std.builtin.Optimize.safe;
+        "Optimization mode: debug, safe, fast or small (default: fast)",
+    ) orelse std.builtin.Optimize.fast;
 
     const exe = b.addExecutable(.{
         .name = "nn-in-zig",

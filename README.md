@@ -21,10 +21,10 @@ Open a terminal in the root directory of the project and run:
 zig build run
 ```
 
-The build defaults to the `safe` release mode. For faster training, use:
+The build defaults to the `fast` release mode, which turns off Zig's runtime safety checks (bounds, overflow). To keep those checks, use:
 
 ```bash
-zig build run -Doptimize=fast
+zig build run -Doptimize=safe
 ```
 
 To run the unit tests:
