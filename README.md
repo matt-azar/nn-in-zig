@@ -33,6 +33,20 @@ To run the unit tests:
 zig build test
 ```
 
+### Windows: if the SDL2 download fails
+
+If `zig build run` stops with an error such as `TlsInitializationFailed` while fetching SDL2, Zig could not make the HTTPS connection on your machine. Download the libraries with PowerShell instead, then build again:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\fetch-sdl2-windows.ps1
+```
+
+```powershell
+zig build run
+```
+
+The script puts the libraries in a `deps` folder in the project root (ignored by git), and the build uses them from there.
+
 ## Usage
 
 Upon running the program, a GUI window will appear where you can select a few training parameters for the neural network:

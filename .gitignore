@@ -3,6 +3,9 @@
 zig-out/
 zig-pkg/
 
+# Local SDL2 copy for Windows (scripts/fetch-sdl2-windows.ps1)
+deps/
+
 # Compiled objects & libraries
 *.o
 *.obj

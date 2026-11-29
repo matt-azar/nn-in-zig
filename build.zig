@@ -36,25 +36,37 @@ pub fn build(b: *std.Build) void {
     const resolved = target.result;
     if (resolved.os.tag == .windows and resolved.cpu.arch == .x86_64) {
         // On Windows there is no system SDL2, so use the official prebuilt
-        // libraries. They are downloaded on the first build (see
-        // build.zig.zon) and the DLLs are installed next to the executable.
+        // libraries. The DLLs are installed next to the executable.
         const bundle = b.addWriteFiles();
         run_bundle = bundle;
         const packages = [_]struct { dependency: []const u8, library: []const u8 }{
             .{ .dependency = "sdl2_windows", .library = "SDL2" },
             .{ .dependency = "sdl2_ttf_windows", .library = "SDL2_ttf" },
         };
+        // Re-run this script when the `deps` folder appears or disappears.
+        b.dependOnDirectoryContents(b.path("."));
         for (packages) |package| {
-            if (b.lazyDependency(package.dependency, .{})) |dep| {
-                exe.root_module.addIncludePath(dep.path("include"));
-                exe.root_module.addLibraryPath(dep.path("lib/x64"));
-                exe.root_module.linkSystemLibrary(package.library, .{ .use_pkg_config = .no });
+            // Prefer a local copy in `deps/` (created by
+            // scripts/fetch-sdl2-windows.ps1); otherwise let Zig download it.
+            const local_dir = b.fmt("deps/{s}", .{package.library});
+            const local_dll = b.fmt("{s}/lib/x64/{s}.dll", .{ local_dir, package.library });
+            const have_local = if (std.Io.Dir.cwd().access(b.graph.io, local_dll, .{})) |_| true else |_| false;
 
-                const dll_name = b.fmt("{s}.dll", .{package.library});
-                const dll = dep.path(b.fmt("lib/x64/{s}", .{dll_name}));
-                b.getInstallStep().dependOn(&b.addInstallBinFile(dll, dll_name).step);
-                _ = bundle.addCopyFile(dll, dll_name);
-            }
+            const root: std.Build.LazyPath = if (have_local)
+                b.path(local_dir)
+            else if (b.lazyDependency(package.dependency, .{})) |dep|
+                dep.path("")
+            else
+                continue;
+
+            exe.root_module.addIncludePath(root.path(b, "include"));
+            exe.root_module.addLibraryPath(root.path(b, "lib/x64"));
+            exe.root_module.linkSystemLibrary(package.library, .{ .use_pkg_config = .no });
+
+            const dll_name = b.fmt("{s}.dll", .{package.library});
+            const dll = root.path(b, b.fmt("lib/x64/{s}", .{dll_name}));
+            b.getInstallStep().dependOn(&b.addInstallBinFile(dll, dll_name).step);
+            _ = bundle.addCopyFile(dll, dll_name);
         }
     } else {
         exe.root_module.linkSystemLibrary("SDL2", .{});

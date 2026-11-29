@@ -23,3 +23,11 @@ jobs:
         run: zig build
       - name: Test
         run: zig build test --summary all
+      # The fallback for machines where Zig cannot download SDL2 itself.
+      - name: Fetch SDL2 with the fallback script
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File scripts\fetch-sdl2-windows.ps1
+      - name: Build with the local SDL2 copy
+        if: runner.os == 'Windows'
+        run: zig build --verbose
