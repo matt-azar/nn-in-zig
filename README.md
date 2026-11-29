@@ -1,18 +1,59 @@
 # Neural Network in Zig
 
-Written in zig version 0.14.
+Written in Zig 0.14.
 
 The program implements a simple neural network to classify handwritten digits from the MNIST dataset. It includes a primitive GUI for configuring the neural network's training options and it gives the user the option to draw digits in a popup window for classification. Results are printed to the console.
 
 The program was written and tested on Linux. I don't know if it will work without modifications on Windows or macOS.
 
-To build and run, open a terminal in the root directory of the project and run the following command:
+## Requirements
+
+-   Zig 0.14
+-   SDL2 and SDL2_ttf development libraries (on Debian/Ubuntu: `sudo apt install libsdl2-dev libsdl2-ttf-dev`)
+-   A TrueType font. DejaVu Sans and Liberation Sans are found automatically in the usual system locations; to use another font, set the `NN_FONT` environment variable to the path of a `.ttf` file.
+
+## Building and running
+
+Open a terminal in the root directory of the project and run:
 
 ```bash
 zig build run
 ```
 
-Upon running the program, a GUI window will appear where you can select a few training parameters for the neural network. You also have the option to load the weights and biases from a pre-trained model. Currently the only option is to load from the default location "mnist_model.bin", which is also the default save location for the model after training. Every time you train the model, it will overwrite this file. Training the model takes less than a minute with a reasonable number of epochs (each epoch takes about 2 seconds on my machine).
+The build defaults to `ReleaseSafe`. For faster training, use:
+
+```bash
+zig build run -Doptimize=ReleaseFast
+```
+
+To run the unit tests:
+
+```bash
+zig build test
+```
+
+## Usage
+
+Upon running the program, a GUI window will appear where you can select a few training parameters for the neural network:
+
+-   `1` / `2`: load the pre-trained model, or train a new one.
+-   `3` / `4`: draw a digit for classification, or skip drawing.
+-   `Tab`: cycle through editing the number of epochs, editing the learning rate, and no field. The number keys only switch options while no field is being edited.
+-   `Enter`: confirm. `Esc`: quit.
+
+In the drawing window, draw with the left mouse button, press `C` to clear, `Enter` to classify the digit, or `Esc` to skip.
+
+After each run the program returns to the options window.
+
+The model is loaded from and saved to "mnist_model.bin" in the project root (despite the name, it is a text file with one number per line). Every time you train the model, it will overwrite this file. Training the model takes less than a minute with a reasonable number of epochs (each epoch takes about 2 seconds on my machine).
+
+## Project layout
+
+-   `src/main.zig`: program flow (training, testing, classifying a drawn digit).
+-   `src/nn.zig`: the neural network.
+-   `src/mnist_loader.zig`: loader for the MNIST files in `raw/`.
+-   `src/preprocess.zig`: centering of drawn digits.
+-   `src/gui_options.c`, `src/draw_gui.c`: the SDL2 GUI.
 
 ## Todo list
 
