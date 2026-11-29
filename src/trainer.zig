@@ -16,6 +16,7 @@ pub const Dataset = struct {
 };
 
 pub const input_size = mnist_loader.image_size;
+pub const input_shape: nn.Shape = .{ .channels = 1, .height = mnist_loader.image_rows, .width = mnist_loader.image_cols };
 pub const output_size = mnist_loader.num_classes;
 
 pub const max_epochs = 100;
@@ -184,7 +185,7 @@ pub const Trainer = struct {
         std.debug.assert(self.thread == null);
         std.debug.assert(settings.epochs >= 1 and settings.epochs <= max_epochs);
 
-        var net = try Network.init(self.allocator, input_size, settings.hidden, output_size, settings.seed);
+        var net = try Network.initShaped(self.allocator, input_shape, settings.hidden, output_size, settings.seed);
         errdefer net.deinit();
         net.initializeParameters();
         try self.snapshot.prepare(self.allocator, &net);
@@ -511,6 +512,36 @@ test "a different architecture trains and is restored from the file" {
     try testing.expectEqual(@as(usize, 2), net.layers.len);
     try testing.expectEqual(@as(usize, 20), net.layers[0].outputs);
     try testing.expectEqual(nn.Activation.tanh, net.layers[0].activation);
+}
+
+test "a convolutional network trains and is restored from the file" {
+    const data = try TestData.load();
+    defer data.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const trainer = try testing.allocator.create(Trainer);
+    defer testing.allocator.destroy(trainer);
+    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(3000, 500));
+    defer trainer.deinit();
+
+    var specs: [nn.max_hidden_layers]nn.LayerSpec = undefined;
+    const hidden = try nn.parseHiddenLayers("c4, p, 16", .relu, 1024, &specs);
+    try trainer.startTraining(.{ .hidden = hidden, .epochs = 2, .learning_rate = 0.005, .seed = 3 });
+    try testing.expectEqual(Status.succeeded, trainer.wait());
+    try testing.expect(trainer.accuracy > 70.0);
+
+    try trainer.startLoading();
+    try testing.expectEqual(Status.succeeded, trainer.wait());
+    try testing.expect(trainer.net.?.matchesSpecs(hidden));
+
+    // Dense layers cannot be followed by convolution.
+    const invalid = try nn.parseHiddenLayers("16, c4", .relu, 1024, &specs);
+    try testing.expectError(
+        error.InvalidArchitecture,
+        trainer.startTraining(.{ .hidden = invalid, .epochs = 1, .learning_rate = 0.005, .seed = 3 }),
+    );
+    try testing.expect(!trainer.isRunning());
 }
 
 test "loading a missing model fails" {

@@ -112,6 +112,7 @@ pub const PlaygroundView = struct {
             switch (err) {
                 error.TooManyLayers => self.setMessage(.warning, "At most {d} hidden layers.", .{nn.max_hidden_layers}),
                 error.InvalidLayerSize => self.setMessage(.warning, "Hidden layer sizes must be from 1 to {d}, e.g. \"16, 16\".", .{max_layer_size}),
+                error.InvalidLayer => self.setMessage(.warning, "Hidden layers are a list of sizes, e.g. \"16, 16\".", .{}),
             }
             return null;
         };
@@ -129,7 +130,10 @@ pub const PlaygroundView = struct {
             self.points_seed,
             self.seed_prng.random().int(u64),
         ) catch |err| {
-            self.setMessage(.failure, "Could not create the network: {s}", .{@errorName(err)});
+            switch (err) {
+                error.InvalidArchitecture => self.setMessage(.warning, "Only plain layer sizes work here: the input is not an image.", .{}),
+                else => self.setMessage(.failure, "Could not create the network: {s}", .{@errorName(err)}),
+            }
             return false;
         };
         if (self.session) |*old| old.deinit();
@@ -144,12 +148,7 @@ pub const PlaygroundView = struct {
         const session = &(self.session orelse return false);
         var specs: [nn.max_hidden_layers]nn.LayerSpec = undefined;
         const hidden = self.parseHidden(&specs) orelse return false;
-        const layers = session.net.hiddenLayers();
-        if (layers.len != hidden.len) return false;
-        for (layers, hidden) |layer, spec| {
-            if (layer.outputs != spec.size or layer.activation != spec.activation) return false;
-        }
-        return true;
+        return session.net.matchesSpecs(hidden);
     }
 
     fn start(self: *PlaygroundView, ui: *Ui) void {
@@ -285,8 +284,7 @@ pub const PlaygroundView = struct {
             var arch_buffer: [64]u8 = undefined;
             var writer: std.Io.Writer = .fixed(&buffer);
             writer.print("{s}", .{session.net.describe(&arch_buffer)}) catch {};
-            const hidden = session.net.hiddenLayers();
-            if (hidden.len > 0) writer.print(", {s}", .{hidden[0].activation.label()}) catch {};
+            if (session.net.firstActivation()) |activation| writer.print(", {s}", .{activation.label()}) catch {};
             writer.print(", {d} parameters", .{session.net.parameterCount()}) catch {};
             ui.text(left_x, 500, writer.buffered(), .small, theme.text_dim);
         }

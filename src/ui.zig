@@ -71,7 +71,8 @@ pub const Charset = enum {
     integer,
     /// Digits and one decimal point.
     decimal,
-    /// Digits, commas and spaces: a list of whole numbers.
+    /// A list of layers such as "c8, p, 64": digits, commas, spaces and
+    /// the letters c, k and p.
     list,
 };
 
@@ -389,7 +390,7 @@ pub const Ui = struct {
                 const accepted = switch (char) {
                     '0'...'9' => true,
                     '.' => charset == .decimal and std.mem.indexOfScalar(u8, field.slice(), '.') == null,
-                    ',', ' ' => charset == .list,
+                    ',', ' ', 'c', 'k', 'p' => charset == .list,
                     else => false,
                 };
                 if (accepted) {

@@ -1,7 +1,8 @@
-//! The "Weights" tab: every neuron of the first hidden layer drawn as a
-//! 28x28 picture of the weights it gives each input pixel. The pictures show
-//! which strokes each neuron has learned to respond to, and update live
-//! while a model is training.
+//! The "Weights" tab: the first hidden layer as pictures. For a dense layer,
+//! every neuron is drawn as a 28x28 picture of the weights it gives each
+//! input pixel; for a convolution layer, every filter is drawn as its kernel.
+//! The pictures show which strokes the layer has learned to respond to, and
+//! update live while a model is training.
 const std = @import("std");
 const c = @import("sdl");
 const nn = @import("nn.zig");
@@ -13,8 +14,8 @@ const Rect = ui_mod.Rect;
 const Color = ui_mod.Color;
 const theme = ui_mod.theme;
 
+/// Largest tile, in weights per side: a dense neuron over the 28x28 image.
 const side = 28;
-const pixels_per_tile = side * side;
 
 /// Tiles are stored in one texture, `atlas_columns` to a row.
 const atlas_columns = 32;
@@ -63,10 +64,14 @@ pub const WeightsView = struct {
     pixels: []u32,
     allocator: std.mem.Allocator,
 
-    /// Number of tiles currently in the atlas, and the number of neurons in
-    /// the layer (which may be larger than can be shown).
+    /// Number of tiles currently in the atlas, and the number of neurons or
+    /// filters in the layer (which may be larger than can be shown).
     tile_count: usize = 0,
     neuron_count: usize = 0,
+    /// Weights per side of a tile: 28 for a dense layer, the kernel size for
+    /// a convolution layer.
+    tile_side: usize = side,
+    convolutional: bool = false,
     weight_min: [max_tiles]f32 = undefined,
     weight_max: [max_tiles]f32 = undefined,
 
@@ -95,22 +100,40 @@ pub const WeightsView = struct {
     /// Redraws the tiles from the first layer of `net`.
     fn rebuild(self: *WeightsView, net: *const Network) void {
         const layer = net.layers[0];
-        if (layer.inputs != pixels_per_tile) {
-            self.tile_count = 0;
-            self.neuron_count = 0;
-            return;
+        const image = net.input_shape;
+        self.tile_count = 0;
+        self.neuron_count = 0;
+        switch (layer.kind) {
+            // One tile per neuron, if the input is an image that fits a tile.
+            .dense => {
+                if (image.channels != 1 or image.height != image.width or image.height > side) return;
+                if (image.height < 2) return;
+                self.tile_side = image.height;
+                self.convolutional = false;
+            },
+            // One tile per filter (for its first input channel).
+            .conv => {
+                if (layer.kernel > side) return;
+                self.tile_side = layer.kernel;
+                self.convolutional = true;
+            },
+            .max_pool => return,
         }
-        self.neuron_count = layer.outputs;
-        self.tile_count = @min(layer.outputs, max_tiles);
+        self.neuron_count = if (layer.kind == .dense) layer.outputs else layer.out_shape.channels;
+        self.tile_count = @min(self.neuron_count, max_tiles);
 
         const zero = theme.field;
         for (0..self.tile_count) |tile| {
-            const weights = layer.row(tile);
+            const weights = switch (layer.kind) {
+                .dense => layer.row(tile),
+                .conv => layer.kernelWeights(tile, 0),
+                .max_pool => unreachable,
+            };
             var low: f32 = 0;
             var high: f32 = 0;
-            for (weights) |w| {
-                low = @min(low, w);
-                high = @max(high, w);
+            for (weights) |weight| {
+                low = @min(low, weight);
+                high = @max(high, weight);
             }
             self.weight_min[tile] = low;
             self.weight_max[tile] = high;
@@ -119,13 +142,12 @@ pub const WeightsView = struct {
 
             const origin_x = (tile % atlas_columns) * side;
             const origin_y = (tile / atlas_columns) * side;
-            for (weights, 0..) |w, i| {
-                const strength = @min(@abs(w) / largest, 1.0);
-                const tint = if (w >= 0) theme.class_b else theme.class_a;
-                const pixel = blend(zero, tint, strength);
-                const x = origin_x + i % side;
-                const y = origin_y + i / side;
-                self.pixels[y * atlas_columns * side + x] = pixel;
+            for (weights, 0..) |weight, i| {
+                const strength = @min(@abs(weight) / largest, 1.0);
+                const tint = if (weight >= 0) theme.class_b else theme.class_a;
+                const x = origin_x + i % self.tile_side;
+                const y = origin_y + i / self.tile_side;
+                self.pixels[y * atlas_columns * side + x] = blend(zero, tint, strength);
             }
         }
         _ = c.SDL_UpdateTexture(self.atlas, null, self.pixels.ptr, atlas_columns * side * @sizeOf(u32));
@@ -176,13 +198,11 @@ pub const WeightsView = struct {
 
         ui.panel(card, theme.panel, theme.border);
         ui.text(40, 70, "First-layer weights", .heading, theme.text);
-        ui.text(
-            40,
-            104,
-            "Each tile is one neuron of the first hidden layer: the weight it gives each of the 28 x 28 input pixels.",
-            .small,
-            theme.text_dim,
-        );
+        const explanation = if (self.convolutional)
+            "Each tile is one filter of the first convolution layer: the small pattern it looks for across the image."
+        else
+            "Each tile is one neuron of the first hidden layer: the weight it gives each of the 28 x 28 input pixels.";
+        ui.text(40, 104, explanation, .small, theme.text_dim);
 
         // Legend.
         ui.fillRect(.{ .x = 40, .y = 130, .w = 12, .h = 12 }, theme.class_b);
@@ -194,17 +214,18 @@ pub const WeightsView = struct {
             const reason = if (digits.net == null and !self.live)
                 "Train or load a model on the Digits tab to see its weights"
             else
-                "This model has no 28 x 28 input layer to show";
+                "The first layer of this model has no weights to show";
             ui.textCentered(grid_area, reason, .body, theme.text_disabled);
             return;
         }
 
+        const unit = if (self.convolutional) "filters" else "neurons";
         const status = if (self.live)
-            std.fmt.bufPrint(&buffer, "{d} neurons, updating live while training", .{self.neuron_count}) catch ""
+            std.fmt.bufPrint(&buffer, "{d} {s}, updating live while training", .{ self.neuron_count, unit }) catch ""
         else if (self.neuron_count > self.tile_count)
-            std.fmt.bufPrint(&buffer, "showing {d} of {d} neurons", .{ self.tile_count, self.neuron_count }) catch ""
+            std.fmt.bufPrint(&buffer, "showing {d} of {d} {s}", .{ self.tile_count, self.neuron_count, unit }) catch ""
         else
-            std.fmt.bufPrint(&buffer, "{d} neurons", .{self.neuron_count}) catch "";
+            std.fmt.bufPrint(&buffer, "{d} {s}", .{ self.neuron_count, unit }) catch "";
         ui.textRight(card.x + card.w - 20, 76, status, .small, if (self.live) theme.success else theme.text_dim);
 
         const layout = Layout.choose(self.tile_count);
@@ -215,8 +236,8 @@ pub const WeightsView = struct {
             var src: c.SDL_Rect = .{
                 .x = @intCast((tile % atlas_columns) * side),
                 .y = @intCast((tile / atlas_columns) * side),
-                .w = side,
-                .h = side,
+                .w = @intCast(self.tile_side),
+                .h = @intCast(self.tile_side),
             };
             var dst: c.SDL_Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
             _ = c.SDL_RenderCopy(self.renderer, self.atlas, &src, &dst);
@@ -226,7 +247,8 @@ pub const WeightsView = struct {
         if (hovered) |tile| {
             ui.strokeRect(layout.tileRect(tile).inset(-1), theme.text);
             ui.strokeRect(layout.tileRect(tile).inset(-2), theme.text);
-            const info = std.fmt.bufPrint(&buffer, "Neuron {d}: weights from {d:.3} to {d:.3}", .{
+            const info = std.fmt.bufPrint(&buffer, "{s} {d}: weights from {d:.3} to {d:.3}", .{
+                if (self.convolutional) "Filter" else "Neuron",
                 tile + 1,
                 self.weight_min[tile],
                 self.weight_max[tile],

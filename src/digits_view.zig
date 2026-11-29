@@ -175,8 +175,7 @@ pub const DigitsView = struct {
         var writer: Io.Writer = .fixed(&self.model_description);
         var arch_buffer: [64]u8 = undefined;
         writer.print("{s}", .{net.describe(&arch_buffer)}) catch {};
-        const hidden = net.hiddenLayers();
-        if (hidden.len > 0) writer.print(", {s}", .{hidden[0].activation.label()}) catch {};
+        if (net.firstActivation()) |activation| writer.print(", {s}", .{activation.label()}) catch {};
         writer.print(", " ++ format, args) catch {};
         self.model_description_len = writer.buffered().len;
     }
@@ -188,7 +187,8 @@ pub const DigitsView = struct {
         const hidden = nn.parseHiddenLayers(self.hidden_field.slice(), self.activation, max_layer_size, &specs) catch |err| {
             switch (err) {
                 error.TooManyLayers => self.setMessage(.warning, "At most {d} hidden layers.", .{nn.max_hidden_layers}),
-                error.InvalidLayerSize => self.setMessage(.warning, "Hidden layer sizes must be from 1 to {d}, e.g. \"32, 64\".", .{max_layer_size}),
+                error.InvalidLayerSize => self.setMessage(.warning, "Layer sizes must be from 1 to {d}, e.g. \"32, 64\".", .{max_layer_size}),
+                error.InvalidLayer => self.setMessage(.warning, "Layers look like \"32, 64\" or \"c8, p, c16, p, 64\".", .{}),
             }
             return;
         };
@@ -208,7 +208,10 @@ pub const DigitsView = struct {
             .learning_rate = learning_rate,
             .seed = self.seed_prng.random().int(u64),
         }) catch |err| {
-            self.setMessage(.failure, "Could not start training: {s}", .{@errorName(err)});
+            switch (err) {
+                error.InvalidArchitecture => self.setMessage(.warning, "Those layers do not fit: c and p must come before sizes.", .{}),
+                else => self.setMessage(.failure, "Could not start training: {s}", .{@errorName(err)}),
+            }
             return;
         };
         ui.focus = null;

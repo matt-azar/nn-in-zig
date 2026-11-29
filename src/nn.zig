@@ -31,14 +31,53 @@ pub const Activation = enum(u8) {
     }
 };
 
-/// Size and activation of one hidden layer.
-pub const LayerSpec = struct {
-    size: u32,
-    activation: Activation = .relu,
+/// The kinds of hidden layer.
+pub const LayerKind = enum(u8) {
+    /// Fully connected: every output depends on every input.
+    dense = 0,
+    /// Convolution with a square kernel, stride 1 and no padding.
+    conv = 1,
+    /// Max pooling over non-overlapping square windows.
+    max_pool = 2,
 };
 
+/// Description of one hidden layer.
+pub const LayerSpec = struct {
+    kind: LayerKind = .dense,
+    /// dense: number of neurons. conv: number of filters. max_pool: side of
+    /// the pooling window.
+    size: u32,
+    /// Not used by max_pool.
+    activation: Activation = .relu,
+    /// conv only: side of the square kernel.
+    kernel: u32 = 3,
+};
+
+/// The dimensions of the data flowing between layers. Values are stored
+/// channel by channel, each channel row by row. Dense layers treat their
+/// input as a flat list and produce a flat list (1 x 1 x n).
+pub const Shape = struct {
+    channels: usize,
+    height: usize,
+    width: usize,
+
+    pub fn flat(n: usize) Shape {
+        return .{ .channels = 1, .height = 1, .width = n };
+    }
+
+    pub fn size(self: Shape) usize {
+        return self.channels * self.height * self.width;
+    }
+
+    pub fn eql(a: Shape, b: Shape) bool {
+        return a.channels == b.channels and a.height == b.height and a.width == b.width;
+    }
+};
 pub const max_hidden_layers = 8;
 pub const max_layer_size = 4096;
+pub const max_filters = 256;
+pub const max_kernel = 9;
+pub const max_pool_size = 8;
 
 /// The phase of the neural network, either training or inference.
 /// In training phase, dropout is applied to the hidden layers.
@@ -56,38 +95,64 @@ pub fn NetworkOf(comptime Float: type) type {
         const Self = @This();
 
         pub const Layer = struct {
+            kind: LayerKind,
+            /// The description this layer was built from. For the output
+            /// layer only `size` is meaningful.
+            spec: LayerSpec,
+            in_shape: Shape,
+            out_shape: Shape,
+            /// Number of input and output values (the sizes of the shapes).
             inputs: usize,
             outputs: usize,
-            /// Not used by the output layer, which is always softmax.
+            /// Not used by max_pool layers or by the output layer, which is
+            /// always softmax.
             activation: Activation,
-            /// Row-major: the weights into output neuron `i` are
+            /// conv: side of the kernel. max_pool: side of the window.
+            kernel: usize,
+            /// dense: row-major, the weights into output neuron `i` are
             /// `weights[i * inputs ..][0..inputs]`.
+            /// conv: indexed [filter][input channel][kernel row][kernel column].
+            /// max_pool: empty.
             weights: []Float,
+            /// dense: one per neuron. conv: one per filter. max_pool: empty.
             biases: []Float,
             /// Outputs of the layer from the most recent forward pass.
             activations: []Float,
             /// Derivative of each output with respect to its weighted input,
-            /// including the dropout mask.
+            /// including the dropout mask. All ones for max_pool.
             derivative: []Float,
             /// Derivative of the loss with respect to each weighted input,
             /// from the most recent `computeGradients`.
             delta: []Float,
+            /// max_pool only: which input each output was taken from.
+            pool_index: []u32,
 
+            /// dense only: the weights into one neuron.
             pub fn row(self: *const Layer, neuron: usize) []Float {
+                std.debug.assert(self.kind == .dense);
                 return self.weights[neuron * self.inputs ..][0..self.inputs];
             }
-        };
 
+            /// conv only: the kernel of one filter for one input channel.
+            pub fn kernelWeights(self: *const Layer, filter: usize, channel: usize) []Float {
+                std.debug.assert(self.kind == .conv);
+                const area = self.kernel * self.kernel;
+                return self.weights[(filter * self.in_shape.channels + channel) * area ..][0..area];
+            }
+        };
         arena: std.heap.ArenaAllocator,
+        input_shape: Shape,
+        /// Number of input values (the size of `input_shape`).
         input_size: usize,
         /// The hidden layers followed by the output layer.
         layers: []Layer,
         /// Random number generator used for initialization and dropout.
         prng: std.Random.DefaultPrng,
 
-        /// Creates a network with all weights and biases set to zero.
-        /// `seed` seeds the random number generator used for initialization
-        /// and dropout; a fixed seed makes runs reproducible.
+        /// Creates a network with a flat input of `input_size` values and
+        /// all weights and biases set to zero. `seed` seeds the random
+        /// number generator used for initialization and dropout; a fixed
+        /// seed makes runs reproducible.
         pub fn init(
             allocator: std.mem.Allocator,
             input_size: usize,
@@ -95,48 +160,104 @@ pub fn NetworkOf(comptime Float: type) type {
             output_size: usize,
             seed: u64,
         ) !Self {
-            if (input_size == 0 or input_size > 1 << 20) return error.InvalidArchitecture;
+            return initShaped(allocator, Shape.flat(input_size), hidden, output_size, seed);
+        }
+
+        /// Like `init`, for an input with several channels, rows and columns,
+        /// as needed by convolution and pooling layers.
+        pub fn initShaped(
+            allocator: std.mem.Allocator,
+            input_shape: Shape,
+            hidden: []const LayerSpec,
+            output_size: usize,
+            seed: u64,
+        ) !Self {
+            if (input_shape.size() == 0 or input_shape.size() > 1 << 20) return error.InvalidArchitecture;
             if (output_size < 2 or output_size > max_layer_size) return error.InvalidArchitecture;
             if (hidden.len > max_hidden_layers) return error.InvalidArchitecture;
-            for (hidden) |spec| {
-                if (spec.size == 0 or spec.size > max_layer_size) return error.InvalidArchitecture;
-            }
 
             var arena = std.heap.ArenaAllocator.init(allocator);
             errdefer arena.deinit();
             const a = arena.allocator();
 
             const layers = try a.alloc(Layer, hidden.len + 1);
-            var inputs = input_size;
+            var shape = input_shape;
             for (layers, 0..) |*layer, i| {
                 const is_output = i == hidden.len;
-                const outputs: usize = if (is_output) output_size else hidden[i].size;
+                const spec: LayerSpec = if (is_output) .{ .size = @intCast(output_size) } else hidden[i];
+
+                var weight_count: usize = 0;
+                var bias_count: usize = 0;
+                var kernel: usize = 0;
+                var out_shape: Shape = undefined;
+                switch (spec.kind) {
+                    .dense => {
+                        if (spec.size == 0 or spec.size > max_layer_size) return error.InvalidArchitecture;
+                        out_shape = Shape.flat(spec.size);
+                        weight_count = shape.size() * spec.size;
+                        bias_count = spec.size;
+                    },
+                    .conv => {
+                        kernel = spec.kernel;
+                        if (spec.size == 0 or spec.size > max_filters) return error.InvalidArchitecture;
+                        if (kernel == 0 or kernel > max_kernel) return error.InvalidArchitecture;
+                        // Convolution needs rows and columns to slide over.
+                        if (kernel > shape.height or kernel > shape.width) return error.InvalidArchitecture;
+                        out_shape = .{
+                            .channels = spec.size,
+                            .height = shape.height - kernel + 1,
+                            .width = shape.width - kernel + 1,
+                        };
+                        weight_count = spec.size * shape.channels * kernel * kernel;
+                        bias_count = spec.size;
+                    },
+                    .max_pool => {
+                        kernel = spec.size;
+                        if (kernel < 2 or kernel > max_pool_size) return error.InvalidArchitecture;
+                        if (kernel > shape.height or kernel > shape.width) return error.InvalidArchitecture;
+                        out_shape = .{
+                            .channels = shape.channels,
+                            .height = shape.height / kernel,
+                            .width = shape.width / kernel,
+                        };
+                    },
+                }
+                if (out_shape.size() > 1 << 20) return error.InvalidArchitecture;
+
+                const outputs = out_shape.size();
                 layer.* = .{
-                    .inputs = inputs,
+                    .kind = spec.kind,
+                    .spec = spec,
+                    .in_shape = shape,
+                    .out_shape = out_shape,
+                    .inputs = shape.size(),
                     .outputs = outputs,
-                    .activation = if (is_output) .relu else hidden[i].activation,
-                    .weights = try a.alloc(Float, inputs * outputs),
-                    .biases = try a.alloc(Float, outputs),
+                    .activation = spec.activation,
+                    .kernel = kernel,
+                    .weights = try a.alloc(Float, weight_count),
+                    .biases = try a.alloc(Float, bias_count),
                     .activations = try a.alloc(Float, outputs),
                     .derivative = try a.alloc(Float, outputs),
                     .delta = try a.alloc(Float, outputs),
+                    .pool_index = try a.alloc(u32, if (spec.kind == .max_pool) outputs else 0),
                 };
                 @memset(layer.weights, 0);
                 @memset(layer.biases, 0);
                 @memset(layer.activations, 0);
                 @memset(layer.derivative, 1);
                 @memset(layer.delta, 0);
-                inputs = outputs;
+                @memset(layer.pool_index, 0);
+                shape = out_shape;
             }
 
             return .{
                 .arena = arena,
-                .input_size = input_size,
+                .input_shape = input_shape,
+                .input_size = input_shape.size(),
                 .layers = layers,
                 .prng = std.Random.DefaultPrng.init(seed),
             };
         }
-
         pub fn deinit(self: *Self) void {
             self.arena.deinit();
             self.* = undefined;
@@ -162,10 +283,24 @@ pub fn NetworkOf(comptime Float: type) type {
         }
 
         pub fn sameArchitecture(self: *const Self, other: *const Self) bool {
-            if (self.input_size != other.input_size or self.layers.len != other.layers.len) return false;
+            if (!self.input_shape.eql(other.input_shape) or self.layers.len != other.layers.len) return false;
             for (self.layers, other.layers, 0..) |a, b, i| {
-                if (a.outputs != b.outputs) return false;
-                if (i + 1 < self.layers.len and a.activation != b.activation) return false;
+                if (a.kind != b.kind or a.outputs != b.outputs or a.kernel != b.kernel) return false;
+                if (a.weights.len != b.weights.len) return false;
+                const has_activation = i + 1 < self.layers.len and a.kind != .max_pool;
+                if (has_activation and a.activation != b.activation) return false;
+            }
+            return true;
+        }
+
+        /// Whether the hidden layers are exactly those described by `hidden`.
+        pub fn matchesSpecs(self: *const Self, hidden: []const LayerSpec) bool {
+            const layers = self.hiddenLayers();
+            if (layers.len != hidden.len) return false;
+            for (layers, hidden) |layer, spec| {
+                if (layer.kind != spec.kind or layer.spec.size != spec.size) return false;
+                if (layer.kind == .conv and layer.spec.kernel != spec.kernel) return false;
+                if (layer.kind != .max_pool and layer.activation != spec.activation) return false;
             }
             return true;
         }
@@ -183,18 +318,39 @@ pub fn NetworkOf(comptime Float: type) type {
         pub fn clone(self: *const Self, allocator: std.mem.Allocator) !Self {
             var specs: [max_hidden_layers]LayerSpec = undefined;
             const hidden = self.hiddenLayers();
-            for (hidden, 0..) |layer, i| specs[i] = .{ .size = @intCast(layer.outputs), .activation = layer.activation };
-            var copy = try Self.init(allocator, self.input_size, specs[0..hidden.len], self.outputSize(), 0);
+            for (hidden, 0..) |layer, i| specs[i] = layer.spec;
+            var copy = try Self.initShaped(allocator, self.input_shape, specs[0..hidden.len], self.outputSize(), 0);
             copy.copyParametersFrom(self);
             copy.prng = self.prng;
             return copy;
         }
 
-        /// Writes the layer sizes, e.g. "784-32-64-10", into `buffer`.
+        /// The activation function of the first hidden layer that has one.
+        pub fn firstActivation(self: *const Self) ?Activation {
+            for (self.hiddenLayers()) |layer| {
+                if (layer.kind != .max_pool) return layer.activation;
+            }
+            return null;
+        }
+
+        /// Writes a summary such as "784-32-64-10" into `buffer`. Convolution
+        /// layers are written like "c8" (8 filters, 3x3 kernel) or "c8k5"
+        /// (5x5 kernel) and pooling layers as "p", matching what
+        /// `parseHiddenLayers` accepts.
         pub fn describe(self: *const Self, buffer: []u8) []const u8 {
             var writer: Io.Writer = .fixed(buffer);
             writer.print("{d}", .{self.input_size}) catch {};
-            for (self.layers) |layer| writer.print("-{d}", .{layer.outputs}) catch {};
+            for (self.layers) |layer| switch (layer.kind) {
+                .dense => writer.print("-{d}", .{layer.outputs}) catch {},
+                .conv => if (layer.kernel == 3)
+                    writer.print("-c{d}", .{layer.spec.size}) catch {}
+                else
+                    writer.print("-c{d}k{d}", .{ layer.spec.size, layer.kernel }) catch {},
+                .max_pool => if (layer.kernel == 2)
+                    writer.writeAll("-p") catch {}
+                else
+                    writer.print("-p{d}", .{layer.kernel}) catch {},
+            };
             return writer.buffered();
         }
 
@@ -206,9 +362,19 @@ pub fn NetworkOf(comptime Float: type) type {
         pub fn initializeParameters(self: *Self) void {
             const random = self.prng.random();
             for (self.layers, 0..) |*layer, i| {
+                if (layer.kind == .max_pool) continue;
                 const is_output = i + 1 == self.layers.len;
-                const fan_in: Float = @floatFromInt(layer.inputs);
-                const fan_out: Float = @floatFromInt(layer.outputs);
+                const area: Float = @floatFromInt(layer.kernel * layer.kernel);
+                const fan_in: Float = switch (layer.kind) {
+                    .dense => @floatFromInt(layer.inputs),
+                    .conv => @as(Float, @floatFromInt(layer.in_shape.channels)) * area,
+                    .max_pool => unreachable,
+                };
+                const fan_out: Float = switch (layer.kind) {
+                    .dense => @floatFromInt(layer.outputs),
+                    .conv => @as(Float, @floatFromInt(layer.out_shape.channels)) * area,
+                    .max_pool => unreachable,
+                };
                 const saturating = !is_output and (layer.activation == .sigmoid or layer.activation == .tanh);
                 const limit = if (saturating) @sqrt(6.0 / (fan_in + fan_out)) else @sqrt(6.0 / fan_in);
                 for (layer.weights) |*w| w.* = random.float(Float) * (2.0 * limit) - limit;
@@ -218,7 +384,7 @@ pub fn NetworkOf(comptime Float: type) type {
 
         /// Runs a forward pass, leaving the class probabilities in `output()`.
         /// `dropout_rate` must be in [0, 1) and only has an effect in the
-        /// training phase.
+        /// training phase, on the dense hidden layers.
         pub fn forward(self: *Self, input: []const Float, dropout_rate: Float, phase: Phase) void {
             std.debug.assert(input.len == self.input_size);
             std.debug.assert(dropout_rate >= 0.0 and dropout_rate < 1.0);
@@ -231,16 +397,20 @@ pub fn NetworkOf(comptime Float: type) type {
             var layer_input = input;
             for (self.layers, 0..) |*layer, index| {
                 const is_output = index + 1 == self.layers.len;
-                for (layer.activations, layer.derivative, layer.biases, 0..) |*activation, *derivative, bias, i| {
-                    const z = bias + dot(layer.row(i), layer_input);
-                    if (is_output) {
-                        activation.* = z;
-                        continue;
-                    }
-                    const a = activate(layer.activation, z);
-                    const mask: Float = if (!use_dropout) 1.0 else if (random.float(Float) >= dropout_rate) keep_scale else 0.0;
-                    activation.* = a * mask;
-                    derivative.* = activationDerivative(layer.activation, a) * mask;
+                switch (layer.kind) {
+                    .dense => for (layer.activations, layer.derivative, layer.biases, 0..) |*activation, *derivative, bias, i| {
+                        const z = bias + dot(layer.row(i), layer_input);
+                        if (is_output) {
+                            activation.* = z;
+                            continue;
+                        }
+                        const a = activate(layer.activation, z);
+                        const mask: Float = if (!use_dropout) 1.0 else if (random.float(Float) >= dropout_rate) keep_scale else 0.0;
+                        activation.* = a * mask;
+                        derivative.* = activationDerivative(layer.activation, a) * mask;
+                    },
+                    .conv => forwardConv(layer, layer_input),
+                    .max_pool => forwardPool(layer, layer_input),
                 }
                 layer_input = layer.activations;
             }
@@ -248,6 +418,64 @@ pub fn NetworkOf(comptime Float: type) type {
             softmax(self.layers[self.layers.len - 1].activations);
         }
 
+        fn forwardConv(layer: *Layer, input: []const Float) void {
+            const in = layer.in_shape;
+            const out = layer.out_shape;
+            const k = layer.kernel;
+            const plane = out.height * out.width;
+
+            for (0..out.channels) |filter| {
+                const out_plane = layer.activations[filter * plane ..][0..plane];
+                @memset(out_plane, layer.biases[filter]);
+                for (0..in.channels) |channel| {
+                    const kernel = layer.kernelWeights(filter, channel);
+                    for (0..k) |ky| {
+                        for (0..k) |kx| {
+                            // Each kernel weight adds a shifted, scaled copy
+                            // of the input channel to the output plane.
+                            const weight = kernel[ky * k + kx];
+                            for (0..out.height) |y| {
+                                const in_row = input[(channel * in.height + y + ky) * in.width + kx ..][0..out.width];
+                                axpy(out_plane[y * out.width ..][0..out.width], weight, in_row);
+                            }
+                        }
+                    }
+                }
+            }
+            for (layer.activations, layer.derivative) |*activation, *derivative| {
+                const a = activate(layer.activation, activation.*);
+                activation.* = a;
+                derivative.* = activationDerivative(layer.activation, a);
+            }
+        }
+
+        fn forwardPool(layer: *Layer, input: []const Float) void {
+            const in = layer.in_shape;
+            const out = layer.out_shape;
+            const k = layer.kernel;
+
+            var o: usize = 0;
+            for (0..out.channels) |channel| {
+                for (0..out.height) |y| {
+                    for (0..out.width) |x| {
+                        var best_index = (channel * in.height + y * k) * in.width + x * k;
+                        var best = input[best_index];
+                        for (0..k) |dy| {
+                            for (0..k) |dx| {
+                                const index = (channel * in.height + y * k + dy) * in.width + x * k + dx;
+                                if (input[index] > best) {
+                                    best = input[index];
+                                    best_index = index;
+                                }
+                            }
+                        }
+                        layer.activations[o] = best;
+                        layer.pool_index[o] = @intCast(best_index);
+                        o += 1;
+                    }
+                }
+            }
+        }
         /// The cross-entropy loss of the most recent forward pass.
         pub fn cost(self: *const Self, target_label: usize) Float {
             const epsilon = 1e-9; // Small value to prevent log(0)
@@ -280,17 +508,41 @@ pub fn NetworkOf(comptime Float: type) type {
                 const next = &self.layers[index];
                 const layer = &self.layers[index - 1];
                 @memset(layer.delta, 0);
-                for (next.delta, 0..) |next_delta, i| axpy(layer.delta, next_delta, next.row(i));
+                switch (next.kind) {
+                    .dense => for (next.delta, 0..) |next_delta, i| axpy(layer.delta, next_delta, next.row(i)),
+                    .conv => backwardConv(next, layer.delta),
+                    // Only the input that was the maximum affects the output.
+                    .max_pool => for (next.delta, next.pool_index) |next_delta, source| {
+                        layer.delta[source] += next_delta;
+                    },
+                }
                 for (layer.delta, layer.derivative) |*delta, derivative| delta.* *= derivative;
             }
         }
 
-        /// dLoss/dWeight for the weight from input `j` into neuron `i` of
-        /// layer `layer_index`. Valid after `computeGradients`; `input` must
-        /// be the input of the forward pass.
-        pub fn weightGradient(self: *const Self, input: []const Float, layer_index: usize, i: usize, j: usize) Float {
-            const layer_input = if (layer_index == 0) input else self.layers[layer_index - 1].activations;
-            return self.layers[layer_index].delta[i] * layer_input[j];
+        /// Adds the derivative of the loss with respect to each input of a
+        /// convolution layer to `input_delta`.
+        fn backwardConv(layer: *const Layer, input_delta: []Float) void {
+            const in = layer.in_shape;
+            const out = layer.out_shape;
+            const k = layer.kernel;
+            const plane = out.height * out.width;
+
+            for (0..out.channels) |filter| {
+                const delta_plane = layer.delta[filter * plane ..][0..plane];
+                for (0..in.channels) |channel| {
+                    const kernel = layer.kernelWeights(filter, channel);
+                    for (0..k) |ky| {
+                        for (0..k) |kx| {
+                            const weight = kernel[ky * k + kx];
+                            for (0..out.height) |y| {
+                                const in_row = input_delta[(channel * in.height + y + ky) * in.width + kx ..][0..out.width];
+                                axpy(in_row, weight, delta_plane[y * out.width ..][0..out.width]);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         /// Takes one gradient descent step using the gradients from
@@ -298,15 +550,48 @@ pub fn NetworkOf(comptime Float: type) type {
         pub fn applyGradients(self: *Self, input: []const Float, learning_rate: Float) void {
             var layer_input = input;
             for (self.layers) |*layer| {
-                for (layer.delta, layer.biases, 0..) |delta, *bias, i| {
-                    if (delta == 0) continue;
-                    bias.* -= learning_rate * delta;
-                    axpy(layer.row(i), -learning_rate * delta, layer_input);
+                switch (layer.kind) {
+                    .dense => for (layer.delta, layer.biases, 0..) |delta, *bias, i| {
+                        if (delta == 0) continue;
+                        bias.* -= learning_rate * delta;
+                        axpy(layer.row(i), -learning_rate * delta, layer_input);
+                    },
+                    .conv => applyConvGradients(layer, layer_input, learning_rate),
+                    .max_pool => {},
                 }
                 layer_input = layer.activations;
             }
         }
 
+        fn applyConvGradients(layer: *Layer, input: []const Float, learning_rate: Float) void {
+            const in = layer.in_shape;
+            const out = layer.out_shape;
+            const k = layer.kernel;
+            const plane = out.height * out.width;
+
+            for (0..out.channels) |filter| {
+                const delta_plane = layer.delta[filter * plane ..][0..plane];
+                var bias_gradient: Float = 0;
+                for (delta_plane) |delta| bias_gradient += delta;
+                layer.biases[filter] -= learning_rate * bias_gradient;
+
+                for (0..in.channels) |channel| {
+                    const kernel = layer.kernelWeights(filter, channel);
+                    for (0..k) |ky| {
+                        for (0..k) |kx| {
+                            // A kernel weight is used at every output
+                            // position, so its gradient sums over all of them.
+                            var gradient: Float = 0;
+                            for (0..out.height) |y| {
+                                const in_row = input[(channel * in.height + y + ky) * in.width + kx ..][0..out.width];
+                                gradient += dot(delta_plane[y * out.width ..][0..out.width], in_row);
+                            }
+                            kernel[ky * k + kx] -= learning_rate * gradient;
+                        }
+                    }
+                }
+            }
+        }
         /// Computes the gradient of the loss and uses it to update the
         /// weights and biases. Must be called right after `forward` with the
         /// same input.
@@ -320,12 +605,12 @@ pub fn NetworkOf(comptime Float: type) type {
         // File format (all integers little-endian):
         //   magic            4 bytes  "NNZ1"
         //   float bits       u8       32 or 64
-        //   input size       u32
+        //   input shape      3 x u32  channels, height, width
         //   hidden layers    u32      number of hidden layers
-        //   per hidden layer:  size u32, activation u8
+        //   per hidden layer:  kind u8, size u32, kernel u32, activation u8
         //   output size      u32
         //   per layer (hidden layers, then the output layer):
-        //     weights (row-major), then biases, as little-endian floats
+        //     weights, then biases, as little-endian floats
 
         const magic = "NNZ1";
 
@@ -341,11 +626,15 @@ pub fn NetworkOf(comptime Float: type) type {
 
             try writer.writeAll(magic);
             try writer.writeByte(@bitSizeOf(Float));
-            try writeU32(writer, @intCast(self.input_size));
+            try writeU32(writer, @intCast(self.input_shape.channels));
+            try writeU32(writer, @intCast(self.input_shape.height));
+            try writeU32(writer, @intCast(self.input_shape.width));
             const hidden = self.hiddenLayers();
             try writeU32(writer, @intCast(hidden.len));
             for (hidden) |layer| {
-                try writeU32(writer, @intCast(layer.outputs));
+                try writer.writeByte(@backingInt(layer.kind));
+                try writeU32(writer, layer.spec.size);
+                try writeU32(writer, layer.spec.kernel);
                 try writer.writeByte(@backingInt(layer.activation));
             }
             try writeU32(writer, @intCast(self.outputSize()));
@@ -370,19 +659,29 @@ pub fn NetworkOf(comptime Float: type) type {
             const float_bits = reader.takeByte() catch return error.InvalidModelFile;
             if (float_bits != @bitSizeOf(Float)) return error.UnsupportedFloatType;
 
-            const input_size = try readU32(reader);
+            const input_shape: Shape = .{
+                .channels = try readU32(reader),
+                .height = try readU32(reader),
+                .width = try readU32(reader),
+            };
+            if (input_shape.channels > 1 << 20 or input_shape.height > 1 << 20 or input_shape.width > 1 << 20) {
+                return error.InvalidModelFile;
+            }
             const hidden_count = try readU32(reader);
             if (hidden_count > max_hidden_layers) return error.InvalidModelFile;
             var specs: [max_hidden_layers]LayerSpec = undefined;
             for (specs[0..hidden_count]) |*spec| {
+                const kind_byte = reader.takeByte() catch return error.InvalidModelFile;
+                const kind = std.enums.fromInt(LayerKind, kind_byte) orelse return error.InvalidModelFile;
                 const size = try readU32(reader);
+                const kernel = try readU32(reader);
                 const activation_byte = reader.takeByte() catch return error.InvalidModelFile;
                 const activation = std.enums.fromInt(Activation, activation_byte) orelse return error.InvalidModelFile;
-                spec.* = .{ .size = size, .activation = activation };
+                spec.* = .{ .kind = kind, .size = size, .kernel = kernel, .activation = activation };
             }
             const output_size = try readU32(reader);
 
-            var network = Self.init(allocator, input_size, specs[0..hidden_count], output_size, 0) catch |err| switch (err) {
+            var network = Self.initShaped(allocator, input_shape, specs[0..hidden_count], output_size, 0) catch |err| switch (err) {
                 error.InvalidArchitecture => return error.InvalidModelFile,
                 else => |e| return e,
             };
@@ -397,7 +696,6 @@ pub fn NetworkOf(comptime Float: type) type {
             }
             return network;
         }
-
         /// Loads a model in the text format used by earlier versions of this
         /// program: one decimal number per line, for a 784-32-64-10 ReLU
         /// network, ordered weights1, weights2, weights3, biases1, biases2,
@@ -410,7 +708,7 @@ pub fn NetworkOf(comptime Float: type) type {
             const reader = &file_reader.interface;
 
             const hidden = [_]LayerSpec{ .{ .size = 32 }, .{ .size = 64 } };
-            var network = try Self.init(allocator, 784, &hidden, 10, 0);
+            var network = try Self.initShaped(allocator, .{ .channels = 1, .height = 28, .width = 28 }, &hidden, 10, 0);
             errdefer network.deinit();
 
             const arrays = [_][]Float{
@@ -512,27 +810,54 @@ fn readU32(reader: *Io.Reader) !u32 {
     return std.mem.readInt(u32, bytes, .little);
 }
 
-/// Parses a list of hidden layer sizes such as "32, 64" (separated by commas
-/// or spaces; an empty list means no hidden layers) into `out`, giving every
-/// layer the same activation.
+/// Parses a list of hidden layers separated by commas or spaces into `out`.
+/// An empty list means no hidden layers. Each item is one of:
+///   32        a dense layer of 32 neurons
+///   c8        a convolution layer of 8 filters with a 3x3 kernel
+///   c8k5      a convolution layer of 8 filters with a 5x5 kernel
+///   p         2x2 max pooling (p3 for 3x3)
+/// Every dense and convolution layer gets the same activation. Whether the
+/// layers fit together is checked when the network is created.
 pub fn parseHiddenLayers(
     text: []const u8,
     activation: Activation,
     max_size: u32,
     out: *[max_hidden_layers]LayerSpec,
-) error{ TooManyLayers, InvalidLayerSize }![]LayerSpec {
+) error{ TooManyLayers, InvalidLayerSize, InvalidLayer }![]LayerSpec {
     var count: usize = 0;
     var tokens = std.mem.tokenizeAny(u8, text, ", ");
     while (tokens.next()) |token| {
         if (count == out.len) return error.TooManyLayers;
-        const size = std.fmt.parseInt(u32, token, 10) catch return error.InvalidLayerSize;
-        if (size == 0 or size > max_size) return error.InvalidLayerSize;
-        out[count] = .{ .size = size, .activation = activation };
+        out[count] = switch (token[0]) {
+            'c' => blk: {
+                const split = std.mem.indexOfScalar(u8, token, 'k') orelse token.len;
+                const filters = std.fmt.parseInt(u32, token[1..split], 10) catch return error.InvalidLayer;
+                const kernel: u32 = if (split == token.len)
+                    3
+                else
+                    std.fmt.parseInt(u32, token[split + 1 ..], 10) catch return error.InvalidLayer;
+                if (filters == 0 or filters > max_filters) return error.InvalidLayerSize;
+                if (kernel == 0 or kernel > max_kernel) return error.InvalidLayerSize;
+                break :blk .{ .kind = .conv, .size = filters, .kernel = kernel, .activation = activation };
+            },
+            'p' => blk: {
+                const window: u32 = if (token.len == 1)
+                    2
+                else
+                    std.fmt.parseInt(u32, token[1..], 10) catch return error.InvalidLayer;
+                if (window < 2 or window > max_pool_size) return error.InvalidLayerSize;
+                break :blk .{ .kind = .max_pool, .size = window };
+            },
+            else => blk: {
+                const size = std.fmt.parseInt(u32, token, 10) catch return error.InvalidLayer;
+                if (size == 0 or size > max_size) return error.InvalidLayerSize;
+                break :blk .{ .size = size, .activation = activation };
+            },
+        };
         count += 1;
     }
     return out[0..count];
 }
-
 /// Convert 8-bit pixels to network inputs in [0, 1].
 pub fn normalize(pixels: []const u8, out: []f32) void {
     for (pixels, out) |pixel, *value| {
@@ -564,6 +889,24 @@ test "hidden layer lists are parsed" {
 
     try testing.expectEqual(@as(usize, 3), (try parseHiddenLayers(" 8 8,8 ", .relu, 1024, &buffer)).len);
     try testing.expectEqual(@as(usize, 0), (try parseHiddenLayers("", .relu, 1024, &buffer)).len);
+    const cnn = try parseHiddenLayers("c8, p, c16k5 p3, 64", .tanh, 1024, &buffer);
+    try testing.expectEqual(@as(usize, 5), cnn.len);
+    try testing.expectEqual(LayerKind.conv, cnn[0].kind);
+    try testing.expectEqual(@as(u32, 8), cnn[0].size);
+    try testing.expectEqual(@as(u32, 3), cnn[0].kernel);
+    try testing.expectEqual(Activation.tanh, cnn[0].activation);
+    try testing.expectEqual(LayerKind.max_pool, cnn[1].kind);
+    try testing.expectEqual(@as(u32, 2), cnn[1].size);
+    try testing.expectEqual(@as(u32, 16), cnn[2].size);
+    try testing.expectEqual(@as(u32, 5), cnn[2].kernel);
+    try testing.expectEqual(@as(u32, 3), cnn[3].size);
+    try testing.expectEqual(LayerKind.dense, cnn[4].kind);
+
+    try testing.expectError(error.InvalidLayer, parseHiddenLayers("32, x", .relu, 1024, &buffer));
+    try testing.expectError(error.InvalidLayer, parseHiddenLayers("c", .relu, 1024, &buffer));
+    try testing.expectError(error.InvalidLayer, parseHiddenLayers("c8k", .relu, 1024, &buffer));
+    try testing.expectError(error.InvalidLayerSize, parseHiddenLayers("c0", .relu, 1024, &buffer));
+    try testing.expectError(error.InvalidLayerSize, parseHiddenLayers("p1", .relu, 1024, &buffer));
     try testing.expectError(error.InvalidLayerSize, parseHiddenLayers("32, 0", .relu, 1024, &buffer));
     try testing.expectError(error.InvalidLayerSize, parseHiddenLayers("2000", .relu, 1024, &buffer));
     try testing.expectError(error.TooManyLayers, parseHiddenLayers("1,2,3,4,5,6,7,8,9", .relu, 1024, &buffer));
@@ -586,6 +929,47 @@ test "layers are sized and connected as specified" {
     try testing.expectEqualStrings("12-5-7-4-3", net.describe(&buffer));
 }
 
+test "convolution and pooling layers have the expected shapes" {
+    var buffer: [max_hidden_layers]LayerSpec = undefined;
+    const hidden = try parseHiddenLayers("c8, p, c16, p, 64", .relu, 1024, &buffer);
+    var net = try Network.initShaped(testing.allocator, .{ .channels = 1, .height = 28, .width = 28 }, hidden, 10, 1);
+    defer net.deinit();
+
+    const expected = [_]Shape{
+        .{ .channels = 8, .height = 26, .width = 26 },
+        .{ .channels = 8, .height = 13, .width = 13 },
+        .{ .channels = 16, .height = 11, .width = 11 },
+        .{ .channels = 16, .height = 5, .width = 5 },
+        Shape.flat(64),
+        Shape.flat(10),
+    };
+    for (net.layers, expected) |layer, shape| try testing.expect(layer.out_shape.eql(shape));
+    try testing.expectEqual(@as(usize, 8 * 9 + 8), net.layers[0].weights.len + net.layers[0].biases.len);
+    try testing.expectEqual(@as(usize, 16 * 8 * 9 + 16), net.layers[2].weights.len + net.layers[2].biases.len);
+    try testing.expectEqual(@as(usize, 400), net.layers[4].inputs);
+    try testing.expect(net.matchesSpecs(hidden));
+
+    var text: [64]u8 = undefined;
+    try testing.expectEqualStrings("784-c8-p-c16-p-64-10", net.describe(&text));
+}
+
+test "a known convolution and pooling give the expected values" {
+    // One 2x2 filter of ones over a 3x3 image sums each 2x2 block.
+    const image: Shape = .{ .channels = 1, .height = 3, .width = 3 };
+    const hidden = [_]LayerSpec{ .{ .kind = .conv, .size = 1, .kernel = 2 }, .{ .kind = .max_pool, .size = 2 } };
+    var net = try Network.initShaped(testing.allocator, image, &hidden, 2, 1);
+    defer net.deinit();
+    @memset(net.layers[0].weights, 1.0);
+    net.layers[0].biases[0] = 0.5;
+
+    const input = [_]f32{ 1, 2, 3, 4, 5, 6, 7, 8, -30 };
+    net.forward(&input, 0.0, .Inference);
+    try testing.expectEqualSlices(f32, &.{ 12.5, 16.5, 24.5, 0.0 }, net.layers[0].activations);
+    // ReLU clipped the last block (5 + 6 + 8 - 30 + 0.5) to zero.
+    try testing.expectEqualSlices(f32, &.{ 1, 1, 1, 0 }, net.layers[0].derivative);
+    try testing.expectEqualSlices(f32, &.{24.5}, net.layers[1].activations);
+    try testing.expectEqual(@as(u32, 2), net.layers[1].pool_index[0]);
+}
 test "a network with no hidden layers works" {
     var net = try Network.init(testing.allocator, 4, &.{}, 3, 1);
     defer net.deinit();
@@ -603,6 +987,18 @@ test "invalid architectures are rejected" {
     try testing.expectError(error.InvalidArchitecture, Network.init(testing.allocator, 0, &.{}, 3, 1));
     try testing.expectError(error.InvalidArchitecture, Network.init(testing.allocator, 4, &.{}, 1, 1));
     try testing.expectError(error.InvalidArchitecture, Network.init(testing.allocator, 4, &.{.{ .size = 0 }}, 3, 1));
+
+    // Convolution and pooling need an image, and cannot follow a dense layer.
+    const conv = [_]LayerSpec{.{ .kind = .conv, .size = 4 }};
+    const pool = [_]LayerSpec{.{ .kind = .max_pool, .size = 2 }};
+    const dense_then_conv = [_]LayerSpec{ .{ .size = 16 }, .{ .kind = .conv, .size = 4 } };
+    const image: Shape = .{ .channels = 1, .height = 8, .width = 8 };
+    try testing.expectError(error.InvalidArchitecture, Network.init(testing.allocator, 64, &conv, 3, 1));
+    try testing.expectError(error.InvalidArchitecture, Network.init(testing.allocator, 64, &pool, 3, 1));
+    try testing.expectError(error.InvalidArchitecture, Network.initShaped(testing.allocator, image, &dense_then_conv, 3, 1));
+    // A 9x9 kernel does not fit in an 8x8 image.
+    const too_big = [_]LayerSpec{.{ .kind = .conv, .size = 4, .kernel = 9 }};
+    try testing.expectError(error.InvalidArchitecture, Network.initShaped(testing.allocator, image, &too_big, 3, 1));
 }
 
 test "weights and biases are initialized within their limits" {
@@ -665,68 +1061,63 @@ test "dropout differs between passes and is disabled for inference" {
 }
 
 /// Compares every gradient from backpropagation with a numerical estimate
-/// (central differences) on a small double-precision network.
-fn checkGradients(hidden: []const LayerSpec, seed: u64) !void {
+/// (central differences) on a small double-precision network. The analytic
+/// gradient is read off an actual gradient descent step with learning rate 1,
+/// so the update code is checked too.
+fn checkGradients(input_shape: Shape, hidden: []const LayerSpec, seed: u64) !void {
     const Net = NetworkOf(f64);
-    const input_size = 6;
     const output_size = 4;
-    var net = try Net.init(testing.allocator, input_size, hidden, output_size, seed);
+    var net = try Net.initShaped(testing.allocator, input_shape, hidden, output_size, seed);
     defer net.deinit();
     net.initializeParameters();
 
     var prng = std.Random.DefaultPrng.init(seed +% 100);
     const random = prng.random();
-    var input: [input_size]f64 = undefined;
-    for (&input) |*x| x.* = random.float(f64) * 2.0 - 1.0;
+    const input = try testing.allocator.alloc(f64, input_shape.size());
+    defer testing.allocator.free(input);
+    for (input) |*x| x.* = random.float(f64) * 2.0 - 1.0;
     const label = random.uintLessThan(usize, output_size);
 
-    net.forward(&input, 0.0, .Training);
-    net.computeGradients(label);
+    // One step with learning rate 1 changes each parameter by minus its gradient.
+    var stepped = try net.clone(testing.allocator);
+    defer stepped.deinit();
+    stepped.forward(input, 0.0, .Training);
+    stepped.backpropagate(input, label, 1.0);
 
     const step = 1e-6;
     var checked: usize = 0;
-    for (net.layers, 0..) |layer, layer_index| {
-        for (0..layer.outputs) |i| {
-            // Weights.
-            for (0..layer.inputs) |j| {
-                const analytic = net.weightGradient(&input, layer_index, i, j);
-                const weight = &layer.weights[i * layer.inputs + j];
-                const original = weight.*;
-                weight.* = original + step;
-                net.forward(&input, 0.0, .Inference);
+    for (net.layers, stepped.layers) |layer, stepped_layer| {
+        const groups = [_]struct { values: []f64, after: []const f64 }{
+            .{ .values = layer.weights, .after = stepped_layer.weights },
+            .{ .values = layer.biases, .after = stepped_layer.biases },
+        };
+        for (groups) |group| {
+            for (group.values, group.after) |*value, after| {
+                const original = value.*;
+                const analytic = original - after;
+
+                value.* = original + step;
+                net.forward(input, 0.0, .Inference);
                 const loss_plus = net.cost(label);
-                weight.* = original - step;
-                net.forward(&input, 0.0, .Inference);
+                value.* = original - step;
+                net.forward(input, 0.0, .Inference);
                 const loss_minus = net.cost(label);
-                weight.* = original;
+                value.* = original;
+
                 const numeric = (loss_plus - loss_minus) / (2.0 * step);
                 try testing.expectApproxEqAbs(numeric, analytic, 1e-6 + 1e-5 * @abs(numeric));
                 checked += 1;
             }
-            // Bias: its gradient is the delta itself.
-            const analytic = layer.delta[i];
-            const bias = &layer.biases[i];
-            const original = bias.*;
-            bias.* = original + step;
-            net.forward(&input, 0.0, .Inference);
-            const loss_plus = net.cost(label);
-            bias.* = original - step;
-            net.forward(&input, 0.0, .Inference);
-            const loss_minus = net.cost(label);
-            bias.* = original;
-            const numeric = (loss_plus - loss_minus) / (2.0 * step);
-            try testing.expectApproxEqAbs(numeric, analytic, 1e-6 + 1e-5 * @abs(numeric));
-            checked += 1;
         }
     }
     try testing.expectEqual(net.parameterCount(), checked);
+    try testing.expect(checked > 0);
 }
-
 test "gradient check: every activation function" {
     for ([_]Activation{ .relu, .leaky_relu, .sigmoid, .tanh }) |activation| {
         const hidden = [_]LayerSpec{ .{ .size = 5, .activation = activation }, .{ .size = 7, .activation = activation } };
-        try checkGradients(&hidden, 11);
-        try checkGradients(&hidden, 12);
+        try checkGradients(Shape.flat(6), &hidden, 11);
+        try checkGradients(Shape.flat(6), &hidden, 12);
     }
 }
 
@@ -737,11 +1128,33 @@ test "gradient check: mixed activations, one layer, and no hidden layers" {
         .{ .size = 5, .activation = .sigmoid },
         .{ .size = 4, .activation = .relu },
     };
-    try checkGradients(&mixed, 21);
-    try checkGradients(&.{.{ .size = 9, .activation = .tanh }}, 22);
-    try checkGradients(&.{}, 23);
+    try checkGradients(Shape.flat(6), &mixed, 21);
+    try checkGradients(Shape.flat(6), &.{.{ .size = 9, .activation = .tanh }}, 22);
+    try checkGradients(Shape.flat(6), &.{}, 23);
 }
 
+test "gradient check: convolution and pooling" {
+    const image: Shape = .{ .channels = 2, .height = 7, .width = 6 };
+    for ([_]Activation{ .relu, .leaky_relu, .sigmoid, .tanh }) |activation| {
+        // Convolution straight into the output layer.
+        try checkGradients(image, &.{.{ .kind = .conv, .size = 3, .activation = activation }}, 31);
+        // Two convolutions, so that gradients pass back through one.
+        try checkGradients(image, &.{
+            .{ .kind = .conv, .size = 3, .kernel = 2, .activation = activation },
+            .{ .kind = .conv, .size = 4, .activation = activation },
+            .{ .size = 5, .activation = activation },
+        }, 32);
+        // Convolution, pooling, convolution, dense.
+        try checkGradients(image, &.{
+            .{ .kind = .conv, .size = 4, .kernel = 2, .activation = activation },
+            .{ .kind = .max_pool, .size = 2 },
+            .{ .kind = .conv, .size = 3, .kernel = 2, .activation = activation },
+            .{ .size = 6, .activation = activation },
+        }, 33);
+    }
+    // Pooling directly on the input, and a 1x1 kernel.
+    try checkGradients(image, &.{ .{ .kind = .max_pool, .size = 2 }, .{ .kind = .conv, .size = 3, .kernel = 1, .activation = .tanh } }, 34);
+}
 test "a gradient step reduces the loss" {
     var net = try Network.init(testing.allocator, 6, &.{.{ .size = 8, .activation = .tanh }}, 3, 5);
     defer net.deinit();
@@ -776,6 +1189,27 @@ test "save and load round-trip keeps architecture and parameters" {
         try testing.expectEqualSlices(f32, a.biases, b.biases);
     }
 
+    // A convolutional network round-trips too.
+    const image: Shape = .{ .channels = 1, .height = 10, .width = 10 };
+    const conv_hidden = [_]LayerSpec{
+        .{ .kind = .conv, .size = 3, .kernel = 5, .activation = .tanh },
+        .{ .kind = .max_pool, .size = 2 },
+        .{ .size = 7 },
+    };
+    var cnn = try Network.initShaped(testing.allocator, image, &conv_hidden, 4, 8);
+    defer cnn.deinit();
+    cnn.initializeParameters();
+    try cnn.saveToDir(tmp.dir, testing.io, "cnn");
+    var loaded_cnn = try Network.loadFromDir(testing.allocator, tmp.dir, testing.io, "cnn");
+    defer loaded_cnn.deinit();
+    try testing.expect(cnn.sameArchitecture(&loaded_cnn));
+    try testing.expect(loaded_cnn.matchesSpecs(&conv_hidden));
+    try testing.expect(loaded_cnn.input_shape.eql(image));
+    for (cnn.layers, loaded_cnn.layers) |a, b| {
+        try testing.expectEqualSlices(f32, a.weights, b.weights);
+        try testing.expectEqualSlices(f32, a.biases, b.biases);
+    }
+
     var copy = try net.clone(testing.allocator);
     defer copy.deinit();
     try testing.expect(copy.sameArchitecture(&net));
@@ -790,7 +1224,7 @@ test "files that are not models are rejected" {
     try testing.expectError(error.InvalidModelFile, Network.loadFromDir(testing.allocator, tmp.dir, testing.io, "text"));
 
     // A valid header followed by too little data.
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "short", .data = "NNZ1\x20\x04\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00abcd" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "short", .data = "NNZ1\x20\x01\x00\x00\x00\x01\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00abcd" });
     try testing.expectError(error.InvalidModelFile, Network.loadFromDir(testing.allocator, tmp.dir, testing.io, "short"));
 
     try testing.expectError(error.FileNotFound, Network.loadFromDir(testing.allocator, tmp.dir, testing.io, "missing"));
