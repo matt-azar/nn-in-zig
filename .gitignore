@@ -3,6 +3,9 @@
 zig-out/
 zig-pkg/
 
+# Models trained by the program
+*.model
+
 # Local SDL2 copy for Windows (scripts/fetch-sdl2-windows.ps1)
 deps/
 

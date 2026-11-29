@@ -35,6 +35,10 @@ pub const theme = struct {
     pub const success = Color.rgb(0x4cc38a);
     pub const warning = Color.rgb(0xf0a04b);
     pub const track = Color.rgb(0x2b303a);
+    pub const selected = Color.rgb(0x25406b);
+    /// The two classes of the playground, and negative / positive weights.
+    pub const class_a = Color.rgb(0x3d8bfd);
+    pub const class_b = Color.rgb(0xf0843c);
 };
 
 pub const Rect = struct {
@@ -61,9 +65,20 @@ const font_pixel_sizes = [_]c_int{ 13, 16, 22, 34 };
 
 pub const ButtonKind = enum { primary, secondary, danger };
 
-/// Contents of a numeric text field.
+/// Which characters a text field accepts.
+pub const Charset = enum {
+    /// Digits only.
+    integer,
+    /// Digits and one decimal point.
+    decimal,
+    /// A list of layers such as "c8, p, 64": digits, commas, spaces and
+    /// the letters c, k and p.
+    list,
+};
+
+/// Contents of a text field.
 pub const TextField = struct {
-    buffer: [16]u8 = undefined,
+    buffer: [32]u8 = undefined,
     len: usize = 0,
 
     pub fn init(initial: []const u8) TextField {
@@ -351,9 +366,9 @@ pub const Ui = struct {
         return clicked;
     }
 
-    /// A single-line field that accepts digits and, if `decimal` is set, one
-    /// decimal point. Click it or press Tab to give it keyboard focus.
-    pub fn numberField(self: *Ui, id: u32, rect: Rect, field: *TextField, decimal: bool, enabled: bool) void {
+    /// A single-line field that accepts the characters of `charset`.
+    /// Click it or press Tab to give it keyboard focus.
+    pub fn textField(self: *Ui, id: u32, rect: Rect, field: *TextField, charset: Charset, enabled: bool) void {
         if (enabled and self.field_count < self.field_ids.len) {
             self.field_ids[self.field_count] = id;
             self.field_count += 1;
@@ -372,9 +387,13 @@ pub const Ui = struct {
             while (remaining > 0 and field.len > 0) : (remaining -= 1) field.len -= 1;
             for (self.typedText()) |char| {
                 if (field.len >= field.buffer.len - 1) break;
-                const is_digit = char >= '0' and char <= '9';
-                const is_point = decimal and char == '.' and std.mem.indexOfScalar(u8, field.slice(), '.') == null;
-                if (is_digit or is_point) {
+                const accepted = switch (char) {
+                    '0'...'9' => true,
+                    '.' => charset == .decimal and std.mem.indexOfScalar(u8, field.slice(), '.') == null,
+                    ',', ' ', 'c', 'k', 'p' => charset == .list,
+                    else => false,
+                };
+                if (accepted) {
                     field.buffer[field.len] = char;
                     field.len += 1;
                 }
@@ -391,6 +410,42 @@ pub const Ui = struct {
             const caret_x = rect.x + 11 + self.textWidth(field.slice(), .body);
             self.line(caret_x, rect.y + 7, caret_x, rect.y + rect.h - 8, theme.text);
         }
+    }
+
+    /// A button that is drawn highlighted while `selected`; used for choosing
+    /// one of a few options. Returns true in the frame it is clicked.
+    pub fn toggle(self: *Ui, id: u32, rect: Rect, label: []const u8, selected: bool, enabled: bool) bool {
+        const hovered = enabled and rect.contains(self.mouse_x, self.mouse_y);
+        if (hovered and self.mouse_pressed) self.active = id;
+        const pressed = hovered and self.mouse_down and self.active == id;
+        const clicked = hovered and self.mouse_released and self.active == id;
+
+        const fill = if (selected)
+            theme.selected
+        else if (pressed or !enabled)
+            theme.control_pressed
+        else if (hovered)
+            theme.control_hover
+        else
+            theme.control;
+        self.fillRect(rect, fill);
+        self.strokeRect(rect, if (selected) theme.accent else theme.border);
+        self.textCentered(rect, label, .body, if (enabled or selected) theme.text else theme.text_disabled);
+        return clicked;
+    }
+
+    /// A tab in a tab bar. Returns true in the frame it is clicked.
+    pub fn tab(self: *Ui, id: u32, rect: Rect, label: []const u8, selected: bool) bool {
+        const hovered = rect.contains(self.mouse_x, self.mouse_y);
+        if (hovered and self.mouse_pressed) self.active = id;
+        const clicked = hovered and self.mouse_released and self.active == id;
+
+        if (hovered and !selected) self.fillRect(rect, theme.panel);
+        self.textCentered(rect, label, .body, if (selected) theme.text else theme.text_dim);
+        if (selected) {
+            self.fillRect(.{ .x = rect.x, .y = rect.y + rect.h - 3, .w = rect.w, .h = 3 }, theme.accent);
+        }
+        return clicked;
     }
 
     /// `fraction` is clamped to [0, 1].

@@ -15,6 +15,10 @@ pub const Dataset = struct {
     test_labels: []const u8,
 };
 
+pub const input_size = mnist_loader.image_size;
+pub const input_shape: nn.Shape = .{ .channels = 1, .height = mnist_loader.image_rows, .width = mnist_loader.image_cols };
+pub const output_size = mnist_loader.num_classes;
+
 pub const max_epochs = 100;
 /// The learning rate is multiplied by this after every epoch.
 pub const learning_rate_decay = 0.9;
@@ -25,22 +29,78 @@ pub const max_loss_points = 8192;
 // https://en.wikipedia.org/wiki/Dilution_(neural_networks)
 // So far, applying dropout has only decreased accuracy.
 // Presumably this is because the model/task is too simple for dropout to be beneficial.
-const dropout_rate: f64 = 0.0;
+const dropout_rate: f32 = 0.0;
 
 pub const Kind = enum { train, load };
 pub const Status = enum(u8) { idle, running, succeeded, failed, cancelled };
 pub const Phase = enum(u8) { loading, training, evaluating, saving };
 
+/// What to train.
+pub const Settings = struct {
+    hidden: []const nn.LayerSpec,
+    epochs: u32,
+    learning_rate: f32,
+    seed: u64,
+};
+
+/// Lets the UI thread look at the parameters of a network while another
+/// thread is training it, without the two ever touching the same memory at
+/// the same time: the UI asks for a copy, the training thread makes it at its
+/// next convenient point, and does not touch it again until asked again.
+pub const Snapshot = struct {
+    net: ?Network = null,
+    requested: Atomic(bool) = .init(false),
+    ready: Atomic(bool) = .init(false),
+
+    /// UI thread, while no training thread is running: allocates a copy
+    /// with the architecture of `source`.
+    pub fn prepare(self: *Snapshot, allocator: std.mem.Allocator, source: *const Network) !void {
+        self.deinit();
+        self.net = try source.clone(allocator);
+    }
+
+    pub fn deinit(self: *Snapshot) void {
+        if (self.net) |*net| net.deinit();
+        self.* = .{};
+    }
+
+    /// Training thread: copies the parameters if a copy has been asked for.
+    pub fn publishIfRequested(self: *Snapshot, source: *const Network) void {
+        if (!self.requested.load(.acquire)) return;
+        if (self.net) |*net| net.copyParametersFrom(source);
+        self.requested.store(false, .release);
+        self.ready.store(true, .release);
+    }
+
+    /// UI thread: returns the copy if a fresh one is ready. The UI must call
+    /// `release` when it has finished reading it.
+    pub fn peek(self: *Snapshot) ?*const Network {
+        if (!self.ready.load(.acquire)) return null;
+        return if (self.net) |*net| net else null;
+    }
+
+    /// UI thread: gives the copy back and asks for the next one.
+    pub fn release(self: *Snapshot) void {
+        self.ready.store(false, .release);
+        self.requested.store(true, .release);
+    }
+};
+
 pub const Trainer = struct {
+    allocator: std.mem.Allocator,
     io: Io,
     /// Directory and file name the model is saved to and loaded from.
     dir: Io.Dir,
     model_file: []const u8,
+    /// A model in the old text format, imported when `model_file` does not exist.
+    legacy_model_file: ?[]const u8,
     data: Dataset,
 
-    /// The network being trained or loaded. Only valid for the UI thread to
-    /// read after `poll` has returned `.succeeded`.
-    net: Network,
+    /// The network being trained or loaded. The UI thread takes it with
+    /// `takeNetwork` after `poll` has returned `.succeeded`.
+    net: ?Network,
+    /// A copy of the parameters for the UI thread to look at during training.
+    snapshot: Snapshot,
     kind: Kind,
     thread: ?std.Thread,
 
@@ -50,6 +110,7 @@ pub const Trainer = struct {
 
     /// Total number of epochs of the current training run.
     epochs: u32,
+    learning_rate: f32,
     /// Zero-based index of the epoch in progress.
     epoch: Atomic(u32),
     /// Number of samples processed in the epoch in progress.
@@ -63,58 +124,107 @@ pub const Trainer = struct {
     /// Results; valid after `poll` has returned.
     accuracy: f64,
     err: ?anyerror,
+    /// Whether the loaded model came from `legacy_model_file`.
+    loaded_legacy: bool,
 
-    pub fn init(self: *Trainer, io: Io, dir: Io.Dir, model_file: []const u8, data: Dataset) void {
+    pub fn init(
+        self: *Trainer,
+        allocator: std.mem.Allocator,
+        io: Io,
+        dir: Io.Dir,
+        model_file: []const u8,
+        legacy_model_file: ?[]const u8,
+        data: Dataset,
+    ) void {
         self.* = .{
+            .allocator = allocator,
             .io = io,
             .dir = dir,
             .model_file = model_file,
+            .legacy_model_file = legacy_model_file,
             .data = data,
-            .net = Network.init(0),
+            .net = null,
+            .snapshot = .{},
             .kind = .train,
             .thread = null,
             .status = .init(.idle),
             .phase = .init(.loading),
             .cancel_requested = .init(false),
             .epochs = 0,
+            .learning_rate = 0,
             .epoch = .init(0),
             .sample = .init(0),
             .loss_points = @splat(.init(0)),
             .loss_count = .init(0),
             .accuracy = 0,
             .err = null,
+            .loaded_legacy = false,
         };
+    }
+
+    /// Stops any background work and frees the networks.
+    pub fn deinit(self: *Trainer) void {
+        self.requestCancel();
+        _ = self.wait();
+        if (self.net) |*net| net.deinit();
+        self.net = null;
+        self.snapshot.deinit();
     }
 
     pub fn isRunning(self: *const Trainer) bool {
         return self.thread != null;
     }
 
+    pub fn isTraining(self: *const Trainer) bool {
+        return self.thread != null and self.kind == .train;
+    }
+
     /// Starts training a new model in the background. When it succeeds, the
     /// model has also been evaluated on the test set and saved.
-    pub fn startTraining(self: *Trainer, epochs: u32, learning_rate: f64, seed: u64) !void {
+    pub fn startTraining(self: *Trainer, settings: Settings) !void {
         std.debug.assert(self.thread == null);
-        std.debug.assert(epochs >= 1 and epochs <= max_epochs);
+        std.debug.assert(settings.epochs >= 1 and settings.epochs <= max_epochs);
+
+        var net = try Network.initShaped(self.allocator, input_shape, settings.hidden, output_size, settings.seed);
+        errdefer net.deinit();
+        net.initializeParameters();
+        try self.snapshot.prepare(self.allocator, &net);
+        self.snapshot.requested.store(true, .release);
+        if (self.net) |*old| old.deinit();
+        self.net = net;
+
         self.reset(.train);
-        self.epochs = epochs;
+        self.epochs = settings.epochs;
+        self.learning_rate = settings.learning_rate;
         self.phase.store(.training, .release);
         self.loss_count.store(0, .release);
-        self.thread = try std.Thread.spawn(.{}, trainMain, .{ self, learning_rate, seed });
+        self.thread = std.Thread.spawn(.{}, trainMain, .{ self, settings.seed }) catch |err| {
+            self.status.store(.idle, .release);
+            return err;
+        };
     }
 
     /// Starts loading the saved model in the background. When it succeeds,
     /// the model has also been evaluated on the test set.
     pub fn startLoading(self: *Trainer) !void {
         std.debug.assert(self.thread == null);
+        if (self.net) |*old| old.deinit();
+        self.net = null;
+        self.snapshot.deinit();
+
         self.reset(.load);
         self.phase.store(.loading, .release);
-        self.thread = try std.Thread.spawn(.{}, loadMain, .{self});
+        self.thread = std.Thread.spawn(.{}, loadMain, .{self}) catch |err| {
+            self.status.store(.idle, .release);
+            return err;
+        };
     }
 
     fn reset(self: *Trainer, kind: Kind) void {
         self.kind = kind;
         self.err = null;
         self.accuracy = 0;
+        self.loaded_legacy = false;
         self.cancel_requested.store(false, .release);
         self.epoch.store(0, .release);
         self.sample.store(0, .release);
@@ -143,6 +253,15 @@ pub const Trainer = struct {
         thread.join();
         self.thread = null;
         return self.status.load(.acquire);
+    }
+
+    /// Hands the trained or loaded network to the caller, who then owns it.
+    /// Only valid after the background work has succeeded.
+    pub fn takeNetwork(self: *Trainer) ?Network {
+        std.debug.assert(self.thread == null);
+        const net = self.net;
+        self.net = null;
+        return net;
     }
 
     /// Fraction of the training run that is complete, in [0, 1].
@@ -174,28 +293,25 @@ pub const Trainer = struct {
         self.finish(.failed);
     }
 
-    fn trainMain(self: *Trainer, initial_learning_rate: f64, seed: u64) void {
-        self.train(initial_learning_rate, seed) catch |err| return self.fail(err);
+    fn trainMain(self: *Trainer, seed: u64) void {
+        self.train(seed) catch |err| return self.fail(err);
     }
 
-    fn train(self: *Trainer, initial_learning_rate: f64, seed: u64) !void {
+    fn train(self: *Trainer, seed: u64) !void {
         const images = self.data.train_images;
         const labels = self.data.train_labels;
+        const net = &self.net.?;
 
-        var prng = std.Random.DefaultPrng.init(seed);
+        var prng = std.Random.DefaultPrng.init(seed ^ 0x9e3779b97f4a7c15);
         const random = prng.random();
 
-        self.net = Network.init(random.int(u64));
-        self.net.initializeWeights();
-        self.net.initializeBiases();
-
         // Order in which the training samples are visited; reshuffled every epoch.
-        const order = try std.heap.page_allocator.alloc(u32, images.count);
-        defer std.heap.page_allocator.free(order);
+        const order = try self.allocator.alloc(u32, images.count);
+        defer self.allocator.free(order);
         for (order, 0..) |*o, i| o.* = @intCast(i);
 
-        var learning_rate = initial_learning_rate;
-        var input: [Network.image_size]f64 = undefined;
+        var learning_rate = self.learning_rate;
+        var input: [input_size]f32 = undefined;
 
         for (0..self.epochs) |epoch| {
             self.epoch.store(@intCast(epoch), .release);
@@ -206,16 +322,17 @@ pub const Trainer = struct {
             var block_samples: usize = 0;
             for (order, 0..) |sample, i| {
                 nn.normalize(images.get(sample), &input);
-                self.net.forward(&input, dropout_rate, .Training);
-                block_loss += self.net.cost(labels[sample]);
+                net.forward(&input, dropout_rate, .Training);
+                block_loss += net.cost(labels[sample]);
                 block_samples += 1;
-                self.net.backpropagate(&input, labels[sample], learning_rate);
+                net.backpropagate(&input, labels[sample], learning_rate);
 
                 if (block_samples == samples_per_loss_point or i == order.len - 1) {
                     self.recordLoss(block_loss / @as(f64, @floatFromInt(block_samples)));
                     block_loss = 0.0;
                     block_samples = 0;
                     self.sample.store(@intCast(i + 1), .release);
+                    self.snapshot.publishIfRequested(net);
                     if (self.cancelled()) return self.finish(.cancelled);
                 }
             }
@@ -223,10 +340,10 @@ pub const Trainer = struct {
         }
 
         self.phase.store(.evaluating, .release);
-        self.accuracy = self.evaluate() orelse return self.finish(.cancelled);
+        self.accuracy = self.evaluate(net) orelse return self.finish(.cancelled);
 
         self.phase.store(.saving, .release);
-        try self.net.saveToDir(self.dir, self.io, self.model_file);
+        try net.saveToDir(self.dir, self.io, self.model_file);
         self.finish(.succeeded);
     }
 
@@ -238,25 +355,39 @@ pub const Trainer = struct {
     }
 
     fn loadMain(self: *Trainer) void {
-        self.net.loadFromDir(self.dir, self.io, self.model_file) catch |err| return self.fail(err);
+        self.load() catch |err| return self.fail(err);
+    }
+
+    fn load(self: *Trainer) !void {
+        self.net = Network.loadFromDir(self.allocator, self.dir, self.io, self.model_file) catch |err| blk: {
+            // Fall back to a model saved by an older version of the program.
+            const legacy = self.legacy_model_file orelse return err;
+            if (err != error.FileNotFound) return err;
+            const imported = try Network.loadLegacyText(self.allocator, self.dir, self.io, legacy);
+            self.loaded_legacy = true;
+            break :blk imported;
+        };
+        const net = &self.net.?;
+        if (net.input_size != input_size or net.outputSize() != output_size) return error.ModelDoesNotFitData;
+
         self.phase.store(.evaluating, .release);
-        self.accuracy = self.evaluate() orelse return self.finish(.cancelled);
+        self.accuracy = self.evaluate(net) orelse return self.finish(.cancelled);
         self.finish(.succeeded);
     }
 
     /// Returns the accuracy on the test set in percent, or null if cancelled.
-    fn evaluate(self: *Trainer) ?f64 {
+    fn evaluate(self: *Trainer, net: *Network) ?f64 {
         const images = self.data.test_images;
         const labels = self.data.test_labels;
         if (images.count == 0) return 0.0;
 
-        var input: [Network.image_size]f64 = undefined;
+        var input: [input_size]f32 = undefined;
         var correct: usize = 0;
         for (0..images.count) |i| {
             if (i % 1000 == 0 and self.cancelled()) return null;
             nn.normalize(images.get(i), &input);
-            self.net.forward(&input, dropout_rate, .Inference);
-            if (self.net.predict() == labels[i]) correct += 1;
+            net.forward(&input, dropout_rate, .Inference);
+            if (net.predict() == labels[i]) correct += 1;
         }
         return 100.0 * @as(f64, @floatFromInt(correct)) / @as(f64, @floatFromInt(images.count));
     }
@@ -315,6 +446,8 @@ const TestData = struct {
     }
 };
 
+const test_hidden = [_]nn.LayerSpec{ .{ .size = 32 }, .{ .size = 64 } };
+
 test "train in the background, then load the saved model" {
     const data = try TestData.load();
     defer data.deinit();
@@ -323,9 +456,10 @@ test "train in the background, then load the saved model" {
 
     const trainer = try testing.allocator.create(Trainer);
     defer testing.allocator.destroy(trainer);
-    trainer.init(testing.io, tmp.dir, "model.bin", data.subset(5000, 1000));
+    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(5000, 1000));
+    defer trainer.deinit();
 
-    try trainer.startTraining(2, 1.6e-3, 7);
+    try trainer.startTraining(.{ .hidden = &test_hidden, .epochs = 2, .learning_rate = 1.6e-3, .seed = 7 });
     try testing.expect(trainer.isRunning());
     try testing.expectEqual(Status.succeeded, trainer.wait());
     try testing.expect(!trainer.isRunning());
@@ -340,9 +474,74 @@ test "train in the background, then load the saved model" {
     const trained_accuracy = trainer.accuracy;
     try testing.expect(trained_accuracy > 70.0);
 
+    // The snapshot was requested at the start, so a copy was published.
+    const snapshot = trainer.snapshot.peek() orelse return error.TestExpectedSnapshot;
+    try testing.expect(snapshot.sameArchitecture(&trainer.net.?));
+    trainer.snapshot.release();
+
+    var trained = trainer.takeNetwork().?;
+    defer trained.deinit();
+    try testing.expectEqual(@as(usize, 3), trained.layers.len);
+
     try trainer.startLoading();
     try testing.expectEqual(Status.succeeded, trainer.wait());
     try testing.expectEqual(trained_accuracy, trainer.accuracy);
+    try testing.expect(!trainer.loaded_legacy);
+    try testing.expect(trainer.net.?.sameArchitecture(&trained));
+}
+
+test "a different architecture trains and is restored from the file" {
+    const data = try TestData.load();
+    defer data.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const trainer = try testing.allocator.create(Trainer);
+    defer testing.allocator.destroy(trainer);
+    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(3000, 500));
+    defer trainer.deinit();
+
+    const hidden = [_]nn.LayerSpec{.{ .size = 20, .activation = .tanh }};
+    try trainer.startTraining(.{ .hidden = &hidden, .epochs = 2, .learning_rate = 0.01, .seed = 3 });
+    try testing.expectEqual(Status.succeeded, trainer.wait());
+    try testing.expect(trainer.accuracy > 60.0);
+
+    try trainer.startLoading();
+    try testing.expectEqual(Status.succeeded, trainer.wait());
+    const net = &trainer.net.?;
+    try testing.expectEqual(@as(usize, 2), net.layers.len);
+    try testing.expectEqual(@as(usize, 20), net.layers[0].outputs);
+    try testing.expectEqual(nn.Activation.tanh, net.layers[0].activation);
+}
+
+test "a convolutional network trains and is restored from the file" {
+    const data = try TestData.load();
+    defer data.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const trainer = try testing.allocator.create(Trainer);
+    defer testing.allocator.destroy(trainer);
+    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(3000, 500));
+    defer trainer.deinit();
+
+    var specs: [nn.max_hidden_layers]nn.LayerSpec = undefined;
+    const hidden = try nn.parseHiddenLayers("c4, p, 16", .relu, 1024, &specs);
+    try trainer.startTraining(.{ .hidden = hidden, .epochs = 2, .learning_rate = 0.005, .seed = 3 });
+    try testing.expectEqual(Status.succeeded, trainer.wait());
+    try testing.expect(trainer.accuracy > 70.0);
+
+    try trainer.startLoading();
+    try testing.expectEqual(Status.succeeded, trainer.wait());
+    try testing.expect(trainer.net.?.matchesSpecs(hidden));
+
+    // Dense layers cannot be followed by convolution.
+    const invalid = try nn.parseHiddenLayers("16, c4", .relu, 1024, &specs);
+    try testing.expectError(
+        error.InvalidArchitecture,
+        trainer.startTraining(.{ .hidden = invalid, .epochs = 1, .learning_rate = 0.005, .seed = 3 }),
+    );
+    try testing.expect(!trainer.isRunning());
 }
 
 test "loading a missing model fails" {
@@ -353,11 +552,27 @@ test "loading a missing model fails" {
 
     const trainer = try testing.allocator.create(Trainer);
     defer testing.allocator.destroy(trainer);
-    trainer.init(testing.io, tmp.dir, "model.bin", data.subset(1000, 1000));
+    trainer.init(testing.allocator, testing.io, tmp.dir, "model", "old_model", data.subset(1000, 1000));
+    defer trainer.deinit();
 
     try trainer.startLoading();
     try testing.expectEqual(Status.failed, trainer.wait());
     try testing.expectEqual(@as(?anyerror, error.FileNotFound), trainer.err);
+}
+
+test "the old text model is imported when there is no new one" {
+    const data = try TestData.load();
+    defer data.deinit();
+
+    const trainer = try testing.allocator.create(Trainer);
+    defer testing.allocator.destroy(trainer);
+    trainer.init(testing.allocator, testing.io, Io.Dir.cwd(), "no-such-model-file", "mnist_model.bin", data.subset(1000, 2000));
+    defer trainer.deinit();
+
+    try trainer.startLoading();
+    try testing.expectEqual(Status.succeeded, trainer.wait());
+    try testing.expect(trainer.loaded_legacy);
+    try testing.expect(trainer.accuracy > 95.0);
 }
 
 test "training can be cancelled and saves nothing" {
@@ -368,10 +583,11 @@ test "training can be cancelled and saves nothing" {
 
     const trainer = try testing.allocator.create(Trainer);
     defer testing.allocator.destroy(trainer);
-    trainer.init(testing.io, tmp.dir, "model.bin", data.subset(60000, 1000));
+    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(60000, 1000));
+    defer trainer.deinit();
 
-    try trainer.startTraining(max_epochs, 1.6e-3, 7);
+    try trainer.startTraining(.{ .hidden = &test_hidden, .epochs = max_epochs, .learning_rate = 1.6e-3, .seed = 7 });
     trainer.requestCancel();
     try testing.expectEqual(Status.cancelled, trainer.wait());
-    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "model.bin", .{}));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "model", .{}));
 }

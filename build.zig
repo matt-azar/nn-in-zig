@@ -97,7 +97,7 @@ pub fn build(b: *std.Build) void {
     // SDL2. They read the MNIST files in `raw/`, so they also run from the
     // project root.
     const test_step = b.step("test", "Run unit tests");
-    for ([_][]const u8{ "src/nn.zig", "src/mnist_loader.zig", "src/preprocess.zig", "src/canvas.zig", "src/trainer.zig" }) |path| {
+    for ([_][]const u8{ "src/nn.zig", "src/mnist_loader.zig", "src/preprocess.zig", "src/canvas.zig", "src/trainer.zig", "src/playground.zig" }) |path| {
         const unit_tests = b.addTest(.{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(path),
