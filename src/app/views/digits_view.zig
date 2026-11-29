@@ -9,6 +9,7 @@ const preprocess = @import("../preprocess.zig");
 const canvas_mod = @import("../canvas.zig");
 const Canvas = canvas_mod.Canvas;
 const trainer_mod = @import("../trainer.zig");
+const loss_chart = @import("loss_chart.zig");
 const session_mod = @import("../model_session.zig");
 const ModelSession = session_mod.ModelSession;
 const ui_mod = @import("../ui.zig");
@@ -47,8 +48,6 @@ const preview_rect: Rect = .{ .x = right_x + 300, .y = 136, .w = 84, .h = 84 };
 const clear_button_rect: Rect = .{ .x = right_x + 300, .y = 112 + canvas_mod.size - 42, .w = 100, .h = 42 };
 const bars_top = 442;
 const bar_row_height = 20;
-/// Smallest loss the chart can show; keeps the logarithm finite.
-const min_plotted_loss: f32 = 1e-4;
 
 /// Widget identifiers.
 const Id = enum(u32) { hidden = 1, activation, epochs, epochs_minus, epochs_plus, rate, train, load, cancel, clear };
@@ -350,7 +349,8 @@ pub const DigitsView = struct {
             if (ui.button(id(.load), load_button_rect, "Load saved model", .secondary, true)) self.startLoading(true);
         }
 
-        self.drawLossChart(ui);
+        ui.text(left_x, 372, "Training loss", .small, theme.text_dim);
+        loss_chart.draw(ui, chart_rect, self.session.trainer);
 
         // Accuracy.
         ui.text(left_x, 540, "Test accuracy", .small, theme.text_dim);
@@ -372,65 +372,6 @@ pub const DigitsView = struct {
             .failure => theme.danger_hover,
         };
         ui.text(left_x, 646, self.message[0..self.message_len], .small, message_color);
-    }
-
-    fn drawLossChart(self: *DigitsView, ui: *Ui) void {
-        var buffer: [48]u8 = undefined;
-
-        ui.text(left_x, 372, "Training loss", .small, theme.text_dim);
-        ui.panel(chart_rect, theme.field, theme.border);
-
-        const count = self.session.trainer.loss_count.load(.acquire);
-        if (count == 0) {
-            ui.textCentered(chart_rect, "The loss curve appears here during training", .small, theme.text_disabled);
-            return;
-        }
-
-        const plot = chart_rect.inset(10);
-
-        // The loss drops steeply at first and then slowly, so it is plotted
-        // on a logarithmic scale to keep the later progress visible.
-        var max_loss: f32 = 0.0;
-        var min_loss: f32 = std.math.floatMax(f32);
-        for (self.session.trainer.loss_points[0..count]) |*point| {
-            const value = @max(point.load(.acquire), min_plotted_loss);
-            max_loss = @max(max_loss, value);
-            min_loss = @min(min_loss, value);
-        }
-        const log_top = @log(max_loss * 1.1);
-        const log_bottom = @min(@log(min_loss * 0.8), log_top - 1.0);
-
-        // Faint vertical lines at the epoch boundaries.
-        const epochs = self.session.trainer.epochs;
-        if (epochs > 1 and epochs <= 20) {
-            for (1..epochs) |epoch| {
-                const x = plot.x + @divTrunc(plot.w * @as(i32, @intCast(epoch)), @as(i32, @intCast(epochs)));
-                ui.line(x, plot.y, x, plot.y + plot.h, theme.control);
-            }
-        }
-
-        // The x axis spans the whole run, so the curve grows from left to right.
-        const expected = @max(self.session.trainer.expectedLossPoints(), 2);
-        const x_step = @as(f32, @floatFromInt(plot.w)) / @as(f32, @floatFromInt(expected - 1));
-        var previous_x: i32 = 0;
-        var previous_y: i32 = 0;
-        for (self.session.trainer.loss_points[0..count], 0..) |*point, i| {
-            const value = @max(point.load(.acquire), min_plotted_loss);
-            const height = (@log(value) - log_bottom) / (log_top - log_bottom);
-            const x = plot.x + @as(i32, @intFromFloat(x_step * @as(f32, @floatFromInt(i))));
-            const y = plot.y + plot.h - @as(i32, @intFromFloat(height * @as(f32, @floatFromInt(plot.h))));
-            if (i > 0) {
-                ui.line(previous_x, previous_y, x, y, theme.accent);
-                ui.line(previous_x, previous_y + 1, x, y + 1, theme.accent);
-            }
-            previous_x = x;
-            previous_y = y;
-        }
-
-        const latest = self.session.trainer.loss_points[count - 1].load(.acquire);
-        const latest_text = std.fmt.bufPrint(&buffer, "latest {d:.4}", .{latest}) catch "";
-        ui.textRight(chart_rect.x + chart_rect.w - 10, chart_rect.y + 8, latest_text, .small, theme.text);
-        ui.textRight(chart_rect.x + chart_rect.w - 10, chart_rect.y + 26, "log scale", .small, theme.text_dim);
     }
 
     fn drawDigitCard(self: *DigitsView, ui: *Ui) void {

@@ -42,6 +42,21 @@ pub const LayerKind = enum(u8) {
     max_pool = 2,
 };
 
+/// What the output layer computes and which loss it is trained with. In every
+/// case the derivative of the loss with respect to the weighted input of an
+/// output neuron is simply (output - target).
+pub const OutputKind = enum(u8) {
+    /// Softmax over the outputs, with cross-entropy loss: for choosing one
+    /// class out of several.
+    softmax = 0,
+    /// An independent sigmoid per output, with binary cross-entropy loss:
+    /// for targets between 0 and 1, such as the pixels of an image.
+    sigmoid = 1,
+    /// No activation, with half the squared error as loss: for arbitrary
+    /// numeric targets.
+    linear = 2,
+};
+
 /// Description of one hidden layer.
 pub const LayerSpec = struct {
     kind: LayerKind = .dense,
@@ -141,12 +156,24 @@ pub fn NetworkOf(comptime Float: type) type {
                 return self.weights[(filter * self.in_shape.channels + channel) * area ..][0..area];
             }
         };
+        /// Everything needed to create a network.
+        pub const Config = struct {
+            input_shape: Shape,
+            hidden: []const LayerSpec = &.{},
+            output_size: usize,
+            output_kind: OutputKind = .softmax,
+            /// Seeds the random number generator used for initialization
+            /// and dropout; a fixed seed makes runs reproducible.
+            seed: u64 = 0,
+        };
+
         arena: std.heap.ArenaAllocator,
         input_shape: Shape,
         /// Number of input values (the size of `input_shape`).
         input_size: usize,
         /// The hidden layers followed by the output layer.
         layers: []Layer,
+        output_kind: OutputKind,
         /// Random number generator used for initialization and dropout.
         prng: std.Random.DefaultPrng,
 
@@ -173,8 +200,23 @@ pub fn NetworkOf(comptime Float: type) type {
             output_size: usize,
             seed: u64,
         ) !Self {
+            return initConfig(allocator, .{
+                .input_shape = input_shape,
+                .hidden = hidden,
+                .output_size = output_size,
+                .seed = seed,
+            });
+        }
+
+        /// Creates a network from a full description, including the kind of
+        /// output layer. `init` and `initShaped` create softmax classifiers.
+        pub fn initConfig(allocator: std.mem.Allocator, config: Config) !Self {
+            const input_shape = config.input_shape;
+            const hidden = config.hidden;
+            const output_size = config.output_size;
             if (input_shape.size() == 0 or input_shape.size() > 1 << 20) return error.InvalidArchitecture;
-            if (output_size < 2 or output_size > max_layer_size) return error.InvalidArchitecture;
+            const min_outputs: usize = if (config.output_kind == .softmax) 2 else 1;
+            if (output_size < min_outputs or output_size > max_layer_size) return error.InvalidArchitecture;
             if (hidden.len > max_hidden_layers) return error.InvalidArchitecture;
 
             var arena = std.heap.ArenaAllocator.init(allocator);
@@ -256,7 +298,8 @@ pub fn NetworkOf(comptime Float: type) type {
                 .input_shape = input_shape,
                 .input_size = input_shape.size(),
                 .layers = layers,
-                .prng = std.Random.DefaultPrng.init(seed),
+                .output_kind = config.output_kind,
+                .prng = std.Random.DefaultPrng.init(config.seed),
             };
         }
         pub fn deinit(self: *Self) void {
@@ -272,7 +315,8 @@ pub fn NetworkOf(comptime Float: type) type {
             return self.layers[0 .. self.layers.len - 1];
         }
 
-        /// The class probabilities from the most recent forward pass.
+        /// The outputs from the most recent forward pass: class probabilities
+        /// for a softmax network.
         pub fn output(self: *const Self) []const Float {
             return self.layers[self.layers.len - 1].activations;
         }
@@ -285,6 +329,7 @@ pub fn NetworkOf(comptime Float: type) type {
 
         pub fn sameArchitecture(self: *const Self, other: *const Self) bool {
             if (!self.input_shape.eql(other.input_shape) or self.layers.len != other.layers.len) return false;
+            if (self.output_kind != other.output_kind) return false;
             for (self.layers, other.layers, 0..) |a, b, i| {
                 if (a.kind != b.kind or a.outputs != b.outputs or a.kernel != b.kernel) return false;
                 if (a.weights.len != b.weights.len) return false;
@@ -320,7 +365,12 @@ pub fn NetworkOf(comptime Float: type) type {
             var specs: [max_hidden_layers]LayerSpec = undefined;
             const hidden = self.hiddenLayers();
             for (hidden, 0..) |layer, i| specs[i] = layer.spec;
-            var copy = try Self.initShaped(allocator, self.input_shape, specs[0..hidden.len], self.outputSize(), 0);
+            var copy = try Self.initConfig(allocator, .{
+                .input_shape = self.input_shape,
+                .hidden = specs[0..hidden.len],
+                .output_size = self.outputSize(),
+                .output_kind = self.output_kind,
+            });
             copy.copyParametersFrom(self);
             copy.prng = self.prng;
             return copy;
@@ -383,11 +433,28 @@ pub fn NetworkOf(comptime Float: type) type {
             }
         }
 
-        /// Runs a forward pass, leaving the class probabilities in `output()`.
+        /// Runs a forward pass, leaving the result in `output()`.
         /// `dropout_rate` must be in [0, 1) and only has an effect in the
         /// training phase, on the dense hidden layers.
         pub fn forward(self: *Self, input: []const Float, dropout_rate: Float, phase: Phase) void {
             std.debug.assert(input.len == self.input_size);
+            self.forwardRange(0, self.layers.len, input, dropout_rate, phase);
+        }
+
+        /// Runs only the layers `first` up to (not including) `end`, feeding
+        /// `input` to layer `first`. Each layer's result is left in its
+        /// `activations`. Useful for running half of a network, such as the
+        /// encoder or the decoder of an autoencoder.
+        pub fn forwardRange(
+            self: *Self,
+            first: usize,
+            end: usize,
+            input: []const Float,
+            dropout_rate: Float,
+            phase: Phase,
+        ) void {
+            std.debug.assert(first < end and end <= self.layers.len);
+            std.debug.assert(input.len == self.layers[first].inputs);
             std.debug.assert(dropout_rate >= 0.0 and dropout_rate < 1.0);
             const use_dropout = phase == .Training and dropout_rate > 0.0;
             // "Inverted" dropout: kept activations are scaled so that their
@@ -396,7 +463,7 @@ pub fn NetworkOf(comptime Float: type) type {
             const random = self.prng.random();
 
             var layer_input = input;
-            for (self.layers, 0..) |*layer, index| {
+            for (self.layers[first..end], first..) |*layer, index| {
                 const is_output = index + 1 == self.layers.len;
                 switch (layer.kind) {
                     .dense => for (layer.activations, layer.derivative, layer.biases, 0..) |*activation, *derivative, bias, i| {
@@ -416,7 +483,16 @@ pub fn NetworkOf(comptime Float: type) type {
                 layer_input = layer.activations;
             }
 
-            softmax(self.layers[self.layers.len - 1].activations);
+            if (end == self.layers.len) {
+                const outputs = self.layers[self.layers.len - 1].activations;
+                switch (self.output_kind) {
+                    .softmax => softmax(outputs),
+                    .sigmoid => for (outputs) |*value| {
+                        value.* = 1.0 / (1.0 + @exp(-value.*));
+                    },
+                    .linear => {},
+                }
+            }
         }
 
         fn forwardConv(layer: *Layer, input: []const Float) void {
@@ -477,10 +553,28 @@ pub fn NetworkOf(comptime Float: type) type {
                 }
             }
         }
-        /// The cross-entropy loss of the most recent forward pass.
+        /// The cross-entropy loss of the most recent forward pass of a softmax
+        /// network, for the correct class `target_label`.
         pub fn cost(self: *const Self, target_label: usize) Float {
+            std.debug.assert(self.output_kind == .softmax);
             const epsilon = 1e-9; // Small value to prevent log(0)
             return -@log(self.output()[target_label] + epsilon);
+        }
+
+        /// The loss of the most recent forward pass against one target value
+        /// per output, summed over the outputs: cross-entropy for softmax,
+        /// binary cross-entropy for sigmoid, half the squared error for linear.
+        pub fn costTarget(self: *const Self, target: []const Float) Float {
+            const epsilon = 1e-9; // Small value to prevent log(0)
+            var total: Float = 0;
+            for (self.output(), target) |value, wanted| {
+                total += switch (self.output_kind) {
+                    .softmax => -wanted * @log(value + epsilon),
+                    .sigmoid => -(wanted * @log(value + epsilon) + (1.0 - wanted) * @log(1.0 - value + epsilon)),
+                    .linear => 0.5 * (value - wanted) * (value - wanted),
+                };
+            }
+            return total;
         }
 
         /// Return the index of the greatest value in the output layer.
@@ -503,7 +597,20 @@ pub fn NetworkOf(comptime Float: type) type {
                 const target: Float = if (i == target_label) 1.0 else 0.0;
                 delta.* = probability - target;
             }
+            self.backpropagateDeltas();
+        }
 
+        /// Like `computeGradients`, with one target value per output instead
+        /// of a class label.
+        pub fn computeGradientsTarget(self: *Self, target: []const Float) void {
+            // True for every kind of output layer; see `OutputKind`.
+            const last = &self.layers[self.layers.len - 1];
+            for (last.delta, last.activations, target) |*delta, value, wanted| delta.* = value - wanted;
+            self.backpropagateDeltas();
+        }
+
+        /// Carries the deltas of the output layer back through the hidden layers.
+        fn backpropagateDeltas(self: *Self) void {
             var index = self.layers.len - 1;
             while (index > 0) : (index -= 1) {
                 const next = &self.layers[index];
@@ -598,6 +705,13 @@ pub fn NetworkOf(comptime Float: type) type {
         /// same input.
         pub fn backpropagate(self: *Self, input: []const Float, target_label: usize, learning_rate: Float) void {
             self.computeGradients(target_label);
+            self.applyGradients(input, learning_rate);
+        }
+
+        /// Like `backpropagate`, with one target value per output instead of
+        /// a class label.
+        pub fn backpropagateTarget(self: *Self, input: []const Float, target: []const Float, learning_rate: Float) void {
+            self.computeGradientsTarget(target);
             self.applyGradients(input, learning_rate);
         }
 
@@ -950,9 +1064,19 @@ test "dropout differs between passes and is disabled for inference" {
 /// gradient is read off an actual gradient descent step with learning rate 1,
 /// so the update code is checked too.
 fn checkGradients(input_shape: Shape, hidden: []const LayerSpec, seed: u64) !void {
+    try checkGradientsFor(.softmax, input_shape, hidden, seed);
+}
+
+fn checkGradientsFor(output_kind: OutputKind, input_shape: Shape, hidden: []const LayerSpec, seed: u64) !void {
     const Net = NetworkOf(f64);
     const output_size = 4;
-    var net = try Net.initShaped(testing.allocator, input_shape, hidden, output_size, seed);
+    var net = try Net.initConfig(testing.allocator, .{
+        .input_shape = input_shape,
+        .hidden = hidden,
+        .output_size = output_size,
+        .output_kind = output_kind,
+        .seed = seed,
+    });
     defer net.deinit();
     net.initializeParameters();
 
@@ -962,12 +1086,20 @@ fn checkGradients(input_shape: Shape, hidden: []const LayerSpec, seed: u64) !voi
     defer testing.allocator.free(input);
     for (input) |*x| x.* = random.float(f64) * 2.0 - 1.0;
     const label = random.uintLessThan(usize, output_size);
+    // Softmax networks are checked against a class label, the others
+    // against one target value per output.
+    var target: [output_size]f64 = undefined;
+    for (&target) |*t| t.* = if (output_kind == .sigmoid) random.float(f64) else random.float(f64) * 4.0 - 2.0;
 
     // One step with learning rate 1 changes each parameter by minus its gradient.
     var stepped = try net.clone(testing.allocator);
     defer stepped.deinit();
     stepped.forward(input, 0.0, .Training);
-    stepped.backpropagate(input, label, 1.0);
+    if (output_kind == .softmax) {
+        stepped.backpropagate(input, label, 1.0);
+    } else {
+        stepped.backpropagateTarget(input, &target, 1.0);
+    }
 
     const step = 1e-6;
     var checked: usize = 0;
@@ -983,10 +1115,10 @@ fn checkGradients(input_shape: Shape, hidden: []const LayerSpec, seed: u64) !voi
 
                 value.* = original + step;
                 net.forward(input, 0.0, .Inference);
-                const loss_plus = net.cost(label);
+                const loss_plus = if (output_kind == .softmax) net.cost(label) else net.costTarget(&target);
                 value.* = original - step;
                 net.forward(input, 0.0, .Inference);
-                const loss_minus = net.cost(label);
+                const loss_minus = if (output_kind == .softmax) net.cost(label) else net.costTarget(&target);
                 value.* = original;
 
                 const numeric = (loss_plus - loss_minus) / (2.0 * step);
@@ -1040,6 +1172,72 @@ test "gradient check: convolution and pooling" {
     // Pooling directly on the input, and a 1x1 kernel.
     try checkGradients(image, &.{ .{ .kind = .max_pool, .size = 2 }, .{ .kind = .conv, .size = 3, .kernel = 1, .activation = .tanh } }, 34);
 }
+test "gradient check: sigmoid and linear outputs" {
+    const image: Shape = .{ .channels = 1, .height = 6, .width = 6 };
+    const dense = [_]LayerSpec{ .{ .size = 7, .activation = .tanh }, .{ .size = 5, .activation = .relu } };
+    const conv = [_]LayerSpec{
+        .{ .kind = .conv, .size = 3, .activation = .leaky_relu },
+        .{ .kind = .max_pool, .size = 2 },
+        .{ .size = 6, .activation = .sigmoid },
+    };
+    for ([_]OutputKind{ .sigmoid, .linear }) |output_kind| {
+        try checkGradientsFor(output_kind, Shape.flat(6), &dense, 41);
+        try checkGradientsFor(output_kind, Shape.flat(6), &.{}, 42);
+        try checkGradientsFor(output_kind, image, &conv, 43);
+    }
+}
+
+test "a sigmoid network learns to reproduce target values" {
+    var net = try Network.initConfig(testing.allocator, .{
+        .input_shape = Shape.flat(3),
+        .hidden = &.{.{ .size = 8, .activation = .tanh }},
+        .output_size = 2,
+        .output_kind = .sigmoid,
+        .seed = 5,
+    });
+    defer net.deinit();
+    net.initializeParameters();
+
+    const input = [_]f32{ 0.2, -0.4, 0.9 };
+    const target = [_]f32{ 0.9, 0.1 };
+    net.forward(&input, 0.0, .Training);
+    const before = net.costTarget(&target);
+    for (0..500) |_| {
+        net.forward(&input, 0.0, .Training);
+        net.backpropagateTarget(&input, &target, 0.1);
+    }
+    net.forward(&input, 0.0, .Inference);
+    try testing.expect(net.costTarget(&target) < before);
+    try testing.expectApproxEqAbs(@as(f32, 0.9), net.output()[0], 0.02);
+    try testing.expectApproxEqAbs(@as(f32, 0.1), net.output()[1], 0.02);
+}
+
+test "running part of a network matches running all of it" {
+    const hidden = [_]LayerSpec{ .{ .size = 6, .activation = .tanh }, .{ .size = 2, .activation = .tanh }, .{ .size = 6, .activation = .tanh } };
+    var net = try Network.initConfig(testing.allocator, .{
+        .input_shape = Shape.flat(5),
+        .hidden = &hidden,
+        .output_size = 5,
+        .output_kind = .sigmoid,
+        .seed = 6,
+    });
+    defer net.deinit();
+    net.initializeParameters();
+
+    const input = [_]f32{ 0.1, 0.7, 0.3, 0.9, 0.5 };
+    net.forward(&input, 0.0, .Inference);
+    var whole: [5]f32 = undefined;
+    @memcpy(&whole, net.output());
+    var code: [2]f32 = undefined;
+    @memcpy(&code, net.layers[1].activations);
+
+    // Encoder half, then decoder half from the saved code.
+    net.forwardRange(0, 2, &input, 0.0, .Inference);
+    try testing.expectEqualSlices(f32, &code, net.layers[1].activations);
+    net.forwardRange(2, 4, &code, 0.0, .Inference);
+    try testing.expectEqualSlices(f32, &whole, net.output());
+}
+
 test "a gradient step reduces the loss" {
     var net = try Network.init(testing.allocator, 6, &.{.{ .size = 8, .activation = .tanh }}, 3, 5);
     defer net.deinit();

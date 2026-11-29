@@ -1,14 +1,18 @@
 //! Saving and loading networks.
 //!
 //! File format (all integers little-endian):
-//!   magic            4 bytes  "NNZ1"
+//!   magic            4 bytes  "NNZ2"
 //!   float bits       u8       32 or 64
 //!   input shape      3 x u32  channels, height, width
 //!   hidden layers    u32      number of hidden layers
 //!   per hidden layer:  kind u8, size u32, kernel u32, activation u8
 //!   output size      u32
+//!   output kind      u8       softmax, sigmoid or linear
 //!   per layer (hidden layers, then the output layer):
 //!     weights, then biases, as little-endian floats
+//!
+//! Files with the magic "NNZ1" are the same without the output kind, and are
+//! read as softmax networks.
 const std = @import("std");
 const Io = std.Io;
 const nn = @import("nn.zig");
@@ -19,7 +23,8 @@ const LayerSpec = nn.LayerSpec;
 const Shape = nn.Shape;
 const max_hidden_layers = nn.max_hidden_layers;
 
-const magic = "NNZ1";
+const magic = "NNZ2";
+const magic_v1 = "NNZ1";
 
 /// Saves the architecture and parameters to a file in `dir`.
 pub fn save(comptime Float: type, net: *const NetworkOf(Float), dir: Io.Dir, io: Io, file_name: []const u8) !void {
@@ -45,6 +50,7 @@ pub fn save(comptime Float: type, net: *const NetworkOf(Float), dir: Io.Dir, io:
         try writer.writeByte(@backingInt(layer.activation));
     }
     try writeU32(writer, @intCast(net.outputSize()));
+    try writer.writeByte(@backingInt(net.output_kind));
     for (net.layers) |layer| {
         try writer.writeAll(std.mem.sliceAsBytes(layer.weights));
         try writer.writeAll(std.mem.sliceAsBytes(layer.biases));
@@ -62,7 +68,12 @@ pub fn load(comptime Float: type, allocator: std.mem.Allocator, dir: Io.Dir, io:
     const reader = &file_reader.interface;
 
     const file_magic = reader.takeArray(magic.len) catch return error.InvalidModelFile;
-    if (!std.mem.eql(u8, file_magic, magic)) return error.InvalidModelFile;
+    const version: u8 = if (std.mem.eql(u8, file_magic, magic))
+        2
+    else if (std.mem.eql(u8, file_magic, magic_v1))
+        1
+    else
+        return error.InvalidModelFile;
     const float_bits = reader.takeByte() catch return error.InvalidModelFile;
     if (float_bits != @bitSizeOf(Float)) return error.UnsupportedFloatType;
 
@@ -87,8 +98,18 @@ pub fn load(comptime Float: type, allocator: std.mem.Allocator, dir: Io.Dir, io:
         spec.* = .{ .kind = kind, .size = size, .kernel = kernel, .activation = activation };
     }
     const output_size = try readU32(reader);
+    var output_kind: nn.OutputKind = .softmax;
+    if (version >= 2) {
+        const kind_byte = reader.takeByte() catch return error.InvalidModelFile;
+        output_kind = std.enums.fromInt(nn.OutputKind, kind_byte) orelse return error.InvalidModelFile;
+    }
 
-    var network = NetworkOf(Float).initShaped(allocator, input_shape, specs[0..hidden_count], output_size, 0) catch |err| switch (err) {
+    var network = NetworkOf(Float).initConfig(allocator, .{
+        .input_shape = input_shape,
+        .hidden = specs[0..hidden_count],
+        .output_size = output_size,
+        .output_kind = output_kind,
+    }) catch |err| switch (err) {
         error.InvalidArchitecture => return error.InvalidModelFile,
         else => |e| return e,
     };
@@ -184,6 +205,23 @@ test "save and load round-trip keeps architecture and parameters" {
     try testing.expect(cnn.sameArchitecture(&loaded_cnn));
     try testing.expect(loaded_cnn.matchesSpecs(&conv_hidden));
     try testing.expect(loaded_cnn.input_shape.eql(image));
+    try testing.expectEqual(nn.OutputKind.softmax, loaded_cnn.output_kind);
+
+    // The kind of output layer is kept.
+    var regressor = try Network.initConfig(testing.allocator, .{
+        .input_shape = Shape.flat(6),
+        .hidden = &.{.{ .size = 3, .activation = .tanh }},
+        .output_size = 6,
+        .output_kind = .sigmoid,
+        .seed = 9,
+    });
+    defer regressor.deinit();
+    regressor.initializeParameters();
+    try regressor.saveToDir(tmp.dir, testing.io, "regressor");
+    var loaded_regressor = try Network.loadFromDir(testing.allocator, tmp.dir, testing.io, "regressor");
+    defer loaded_regressor.deinit();
+    try testing.expectEqual(nn.OutputKind.sigmoid, loaded_regressor.output_kind);
+    try testing.expect(regressor.sameArchitecture(&loaded_regressor));
     for (cnn.layers, loaded_cnn.layers) |a, b| {
         try testing.expectEqualSlices(f32, a.weights, b.weights);
         try testing.expectEqualSlices(f32, a.biases, b.biases);
@@ -207,6 +245,26 @@ test "files that are not models are rejected" {
     try testing.expectError(error.InvalidModelFile, Network.loadFromDir(testing.allocator, tmp.dir, testing.io, "short"));
 
     try testing.expectError(error.FileNotFound, Network.loadFromDir(testing.allocator, tmp.dir, testing.io, "missing"));
+}
+
+test "version 1 files, without an output kind, still load" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    // 2 inputs, no hidden layers, 2 outputs: 4 weights and 2 biases.
+    const header = "NNZ1\x20" ++ "\x01\x00\x00\x00" ++ "\x01\x00\x00\x00" ++ "\x02\x00\x00\x00" ++
+        "\x00\x00\x00\x00" ++ "\x02\x00\x00\x00";
+    const values = [_]f32{ 1.0, 2.0, 3.0, 4.0, 0.5, -0.5 };
+    var bytes: [header.len + @sizeOf(@TypeOf(values))]u8 = undefined;
+    @memcpy(bytes[0..header.len], header);
+    @memcpy(bytes[header.len..], std.mem.sliceAsBytes(&values));
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "v1", .data = &bytes });
+
+    var net = try Network.loadFromDir(testing.allocator, tmp.dir, testing.io, "v1");
+    defer net.deinit();
+    try testing.expectEqual(nn.OutputKind.softmax, net.output_kind);
+    try testing.expectEqualSlices(f32, &.{ 1.0, 2.0, 3.0, 4.0 }, net.layers[0].weights);
+    try testing.expectEqualSlices(f32, &.{ 0.5, -0.5 }, net.layers[0].biases);
 }
 
 test "the old text format loads into a 784-32-64-10 network" {

@@ -2,10 +2,11 @@
 
 Written for Zig 0.17.1. (Older Zig versions cannot build it.)
 
-The program implements a small neural network framework: networks built from fully connected, convolution and pooling layers, trained by backpropagation. It comes with a window for trying it out, with three tabs:
+The program implements a small neural network framework: networks built from fully connected, convolution and pooling layers, trained by backpropagation. It comes with a window for trying it out, with four tabs:
 
 -   **Digits**: train a network on the MNIST handwritten digits, then draw a digit and watch the prediction update as you draw.
 -   **Weights**: see what each neuron of the first layer has learned, as a picture.
+-   **Autoencoder**: train a network to compress each digit to two numbers and rebuild it, then explore the map of digits it produces.
 -   **Playground**: watch a tiny network learn to separate two classes of points in the plane.
 
 The program was written and tested on Linux. It also builds on Windows (x86_64). I don't know if it will work without modifications on macOS.
@@ -55,7 +56,7 @@ The script puts the libraries in a `deps` folder in the project root (ignored by
 -   **Activation** cycles through ReLU, Leaky ReLU, Sigmoid and Tanh, and applies to every fully connected and convolution layer.
 -   Set the number of epochs (1 to 100) and the learning rate, then click **Train new model**. Click a field or press `Tab` to edit it.
 -   Training runs in the background. A progress bar and a live loss curve show how it is going, and **Cancel** stops it and keeps the previous model.
--   When training finishes, the accuracy on the 10,000 test images is shown and the model is saved to `mnist.model` in the project root, overwriting the previous one.
+-   When training finishes, the accuracy on the 10,000 test images is shown and the model is saved to `mnist.model` in the project root, overwriting the previous one. (Model files are not tracked by git.)
 -   **Load saved model** reads that file back, including its layer sizes. It is also loaded automatically at startup. If there is no `mnist.model` yet, the pre-trained `mnist_model.bin` that comes with the repository is used instead.
 
 **Draw a digit** (right)
@@ -67,6 +68,18 @@ The script puts the libraries in a `deps` folder in the project root (ignored by
 ### Weights
 
 Each tile is one neuron of the first hidden layer, drawn as a 28 x 28 picture of the weight it gives each input pixel (orange positive, blue negative). After training, many tiles look like strokes or parts of digits. If the first layer is a convolution, each tile is one of its filters instead: the small pattern it looks for across the image. The tiles update live while a model is training, and pointing at one shows its range of weights.
+
+### Autoencoder
+
+An autoencoder is trained to reproduce its input through a narrow middle layer, the code. Its first half (the encoder) compresses a digit to a few numbers; its second half (the decoder) rebuilds the digit from them.
+
+-   **Encoder layers** is a list of layer sizes, e.g. `128, 32`. The decoder is the same list in reverse. **Code size** is the number of values in the middle.
+-   Click **Train autoencoder**. Training runs in the background as on the Digits tab, and the result is saved to `autoencoder.model`, which is loaded automatically at startup.
+-   With a code size of 2, the **code space** on the right shows 1,500 test digits as dots, each placed at its two code values and colored by digit. Similar digits end up near each other, although nothing told the network which digit is which. The map updates live while training.
+-   Point at the map to decode that position into an image: moving the pointer morphs one digit into another.
+-   Below the map are ten test digits and what the autoencoder rebuilds from their codes. Two numbers are not much, so the results are blurry and some digits get confused; a larger code size (try 8) rebuilds them better, but has no map.
+
+Plain gradient descent needs a small learning rate here: the default `0.0003` works, while `0.003` and above collapsed to one average digit when I tried them.
 
 ### Playground
 
@@ -82,10 +95,11 @@ Things to try: XOR with no hidden layers (a straight line cannot separate it), o
 
 The `nn` module in `src/nn/` depends only on the Zig standard library and can be used on its own:
 
--   Any number of hidden layers, each with its own size and activation: fully connected, convolution (square kernel, stride 1, no padding) and max pooling. A softmax output layer with cross-entropy loss.
+-   Any number of hidden layers, each with its own size and activation: fully connected, convolution (square kernel, stride 1, no padding) and max pooling.
+-   Three kinds of output layer: softmax with cross-entropy for classification, sigmoid with binary cross-entropy for targets between 0 and 1 (such as images), and linear with squared error.
 -   Stochastic gradient descent, with optional dropout.
 -   Single precision (`f32`) with vectorized inner loops. On my PC an MNIST epoch with the default layers takes well under a second.
--   The gradients are verified in the unit tests against numerical derivatives, for every layer type and activation function.
+-   The gradients are verified in the unit tests against numerical derivatives, for every layer type, activation function and output layer.
 -   Models are saved in a small binary format with a header that records the layers and activations.
 
 ## Project layout
@@ -102,6 +116,7 @@ The source is split into a library and an application. The library parts have no
     -   `main.zig`: startup, the tab bar and the main loop.
     -   `model_session.zig`: the MNIST model shared by the tabs.
     -   `trainer.zig`: MNIST training, testing and model loading on a background thread.
+    -   `autoencoder.zig`: building autoencoders and running their two halves.
     -   `playground.zig`: training on the playground's point sets.
     -   `canvas.zig`, `preprocess.zig`: the drawing canvas and the centering of drawn digits.
     -   `ui.zig`: a small widget layer (buttons, text fields, tabs) on top of SDL2.

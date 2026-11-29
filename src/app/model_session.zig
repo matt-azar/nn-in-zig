@@ -44,7 +44,7 @@ pub const ModelSession = struct {
     pub fn init(allocator: std.mem.Allocator, io: Io, data: trainer_mod.Dataset) !ModelSession {
         const trainer = try allocator.create(Trainer);
         errdefer allocator.destroy(trainer);
-        trainer.init(allocator, io, Io.Dir.cwd(), model_file, legacy_model_file, data);
+        trainer.init(allocator, io, Io.Dir.cwd(), model_file, legacy_model_file, data, .classify);
         try trainer.startLoading();
         return .{ .allocator = allocator, .trainer = trainer };
     }
