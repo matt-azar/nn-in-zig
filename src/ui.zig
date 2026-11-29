@@ -1,0 +1,403 @@
+//! A small immediate-mode widget layer on top of SDL2: every frame the
+//! application calls a function per widget, which both draws it and reports
+//! whether it was used.
+const std = @import("std");
+const c = @import("sdl");
+
+pub const Color = struct {
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8 = 255,
+
+    pub fn rgb(hex: u24) Color {
+        return .{ .r = @truncate(hex >> 16), .g = @truncate(hex >> 8), .b = @truncate(hex) };
+    }
+};
+
+pub const theme = struct {
+    pub const background = Color.rgb(0x15171c);
+    pub const panel = Color.rgb(0x1f232b);
+    pub const border = Color.rgb(0x343a46);
+    pub const text = Color.rgb(0xe6e9ef);
+    pub const text_dim = Color.rgb(0x9099a8);
+    pub const text_disabled = Color.rgb(0x5d6470);
+    pub const accent = Color.rgb(0x3d8bfd);
+    pub const accent_hover = Color.rgb(0x5a9dff);
+    pub const accent_pressed = Color.rgb(0x2f6fd0);
+    pub const control = Color.rgb(0x2b303a);
+    pub const control_hover = Color.rgb(0x363c48);
+    pub const control_pressed = Color.rgb(0x242830);
+    pub const danger = Color.rgb(0xd9534f);
+    pub const danger_hover = Color.rgb(0xe36a66);
+    pub const danger_pressed = Color.rgb(0xb8423f);
+    pub const field = Color.rgb(0x14161a);
+    pub const success = Color.rgb(0x4cc38a);
+    pub const warning = Color.rgb(0xf0a04b);
+    pub const track = Color.rgb(0x2b303a);
+};
+
+pub const Rect = struct {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+
+    pub fn contains(self: Rect, px: i32, py: i32) bool {
+        return px >= self.x and px < self.x + self.w and py >= self.y and py < self.y + self.h;
+    }
+
+    pub fn inset(self: Rect, amount: i32) Rect {
+        return .{ .x = self.x + amount, .y = self.y + amount, .w = self.w - 2 * amount, .h = self.h - 2 * amount };
+    }
+
+    fn toSdl(self: Rect) c.SDL_Rect {
+        return .{ .x = self.x, .y = self.y, .w = self.w, .h = self.h };
+    }
+};
+
+pub const FontSize = enum(u2) { small, body, heading, display };
+const font_pixel_sizes = [_]c_int{ 13, 16, 22, 34 };
+
+pub const ButtonKind = enum { primary, secondary, danger };
+
+/// Contents of a numeric text field.
+pub const TextField = struct {
+    buffer: [16]u8 = undefined,
+    len: usize = 0,
+
+    pub fn init(initial: []const u8) TextField {
+        var field: TextField = .{};
+        field.set(initial);
+        return field;
+    }
+
+    pub fn set(self: *TextField, value: []const u8) void {
+        self.len = @min(value.len, self.buffer.len);
+        @memcpy(self.buffer[0..self.len], value[0..self.len]);
+    }
+
+    pub fn slice(self: *const TextField) []const u8 {
+        return self.buffer[0..self.len];
+    }
+};
+
+const CachedText = struct {
+    key: u64,
+    texture: *c.SDL_Texture,
+    w: i32,
+    h: i32,
+    last_used: u64,
+};
+
+pub const Ui = struct {
+    renderer: *c.SDL_Renderer,
+    fonts: [font_pixel_sizes.len]*c.TTF_Font,
+
+    // Mouse state for the current frame.
+    mouse_x: i32 = 0,
+    mouse_y: i32 = 0,
+    mouse_down: bool = false,
+    mouse_pressed: bool = false,
+    mouse_released: bool = false,
+    /// Widget the left button went down on, until the button is released.
+    active: ?u32 = null,
+
+    // Keyboard state for the current frame.
+    typed: [64]u8 = undefined,
+    typed_len: usize = 0,
+    backspaces: u32 = 0,
+    tab_pressed: bool = false,
+
+    /// Text field that has keyboard focus.
+    focus: ?u32 = null,
+    focus_claimed: bool = false,
+    field_ids: [8]u32 = undefined,
+    field_count: usize = 0,
+
+    frame: u64 = 0,
+    text_cache: [192]?CachedText = @splat(null),
+
+    /// Opens the fonts from the TrueType file at `font_path`.
+    pub fn init(renderer: *c.SDL_Renderer, font_path: [*:0]const u8) !Ui {
+        var fonts: [font_pixel_sizes.len]*c.TTF_Font = undefined;
+        for (font_pixel_sizes, 0..) |pixel_size, i| {
+            fonts[i] = c.TTF_OpenFont(font_path, pixel_size) orelse {
+                for (fonts[0..i]) |font| c.TTF_CloseFont(font);
+                return error.FontNotFound;
+            };
+        }
+        return .{ .renderer = renderer, .fonts = fonts };
+    }
+
+    pub fn deinit(self: *Ui) void {
+        for (&self.text_cache) |*slot| {
+            if (slot.*) |entry| c.SDL_DestroyTexture(entry.texture);
+            slot.* = null;
+        }
+        for (self.fonts) |font| c.TTF_CloseFont(font);
+    }
+
+    /// Call once per frame before polling events.
+    pub fn beginFrame(self: *Ui) void {
+        self.frame += 1;
+        self.mouse_pressed = false;
+        self.mouse_released = false;
+        self.typed_len = 0;
+        self.backspaces = 0;
+        self.tab_pressed = false;
+        self.focus_claimed = false;
+        self.field_count = 0;
+    }
+
+    /// Feed every SDL event of the frame through this.
+    pub fn handleEvent(self: *Ui, event: *const c.SDL_Event) void {
+        switch (event.type) {
+            c.SDL_MOUSEMOTION => {
+                self.mouse_x = event.motion.x;
+                self.mouse_y = event.motion.y;
+            },
+            c.SDL_MOUSEBUTTONDOWN => if (event.button.button == c.SDL_BUTTON_LEFT) {
+                self.mouse_x = event.button.x;
+                self.mouse_y = event.button.y;
+                self.mouse_down = true;
+                self.mouse_pressed = true;
+            },
+            c.SDL_MOUSEBUTTONUP => if (event.button.button == c.SDL_BUTTON_LEFT) {
+                self.mouse_x = event.button.x;
+                self.mouse_y = event.button.y;
+                self.mouse_down = false;
+                self.mouse_released = true;
+            },
+            c.SDL_TEXTINPUT => {
+                const typed = std.mem.sliceTo(&event.text.text, 0);
+                const n = @min(typed.len, self.typed.len - self.typed_len);
+                @memcpy(self.typed[self.typed_len..][0..n], typed[0..n]);
+                self.typed_len += n;
+            },
+            c.SDL_KEYDOWN => switch (event.key.keysym.sym) {
+                c.SDLK_BACKSPACE => self.backspaces += 1,
+                c.SDLK_TAB => self.tab_pressed = true,
+                c.SDLK_RETURN, c.SDLK_KP_ENTER, c.SDLK_ESCAPE => self.focus = null,
+                else => {},
+            },
+            else => {},
+        }
+    }
+
+    /// Call once per frame after all widgets have been drawn.
+    pub fn endFrame(self: *Ui) void {
+        // Clicking anywhere that is not a text field removes keyboard focus.
+        if (self.mouse_pressed and !self.focus_claimed) self.focus = null;
+        if (self.mouse_released) self.active = null;
+
+        // Tab moves the focus to the next text field.
+        if (self.tab_pressed and self.field_count > 0) {
+            var next: usize = 0;
+            if (self.focus) |focused| {
+                for (self.field_ids[0..self.field_count], 0..) |id, i| {
+                    if (id == focused) next = (i + 1) % self.field_count;
+                }
+            }
+            self.focus = self.field_ids[next];
+        }
+    }
+
+    pub fn typedText(self: *const Ui) []const u8 {
+        return self.typed[0..self.typed_len];
+    }
+
+    pub fn hasFocus(self: *const Ui) bool {
+        return self.focus != null;
+    }
+
+    // ---- drawing primitives ----
+
+    fn setColor(self: *Ui, color: Color) void {
+        _ = c.SDL_SetRenderDrawColor(self.renderer, color.r, color.g, color.b, color.a);
+    }
+
+    pub fn clear(self: *Ui, color: Color) void {
+        self.setColor(color);
+        _ = c.SDL_RenderClear(self.renderer);
+    }
+
+    pub fn fillRect(self: *Ui, rect: Rect, color: Color) void {
+        self.setColor(color);
+        var sdl_rect = rect.toSdl();
+        _ = c.SDL_RenderFillRect(self.renderer, &sdl_rect);
+    }
+
+    pub fn strokeRect(self: *Ui, rect: Rect, color: Color) void {
+        self.setColor(color);
+        var sdl_rect = rect.toSdl();
+        _ = c.SDL_RenderDrawRect(self.renderer, &sdl_rect);
+    }
+
+    pub fn line(self: *Ui, x0: i32, y0: i32, x1: i32, y1: i32, color: Color) void {
+        self.setColor(color);
+        _ = c.SDL_RenderDrawLine(self.renderer, x0, y0, x1, y1);
+    }
+
+    /// A filled rectangle with a one pixel border.
+    pub fn panel(self: *Ui, rect: Rect, fill: Color, border: Color) void {
+        self.fillRect(rect, fill);
+        self.strokeRect(rect, border);
+    }
+
+    // ---- text ----
+
+    fn lookupText(self: *Ui, str: []const u8, size: FontSize) ?CachedText {
+        if (str.len == 0) return null;
+
+        var hasher = std.hash.Wyhash.init(@backingInt(size));
+        hasher.update(str);
+        const key = hasher.final();
+
+        var oldest: usize = 0;
+        var oldest_used: u64 = std.math.maxInt(u64);
+        for (&self.text_cache, 0..) |*slot, i| {
+            if (slot.*) |*entry| {
+                if (entry.key == key) {
+                    entry.last_used = self.frame;
+                    return entry.*;
+                }
+                if (entry.last_used < oldest_used) {
+                    oldest_used = entry.last_used;
+                    oldest = i;
+                }
+            } else if (oldest_used != 0) {
+                // Prefer an empty slot over evicting.
+                oldest_used = 0;
+                oldest = i;
+            }
+        }
+
+        var buffer: [256]u8 = undefined;
+        const n = @min(str.len, buffer.len - 1);
+        @memcpy(buffer[0..n], str[0..n]);
+        buffer[n] = 0;
+
+        // Rendered in white; the color is applied when drawing.
+        const white: c.SDL_Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
+        const surface = c.TTF_RenderUTF8_Blended(self.fonts[@backingInt(size)], &buffer, white) orelse return null;
+        defer c.SDL_FreeSurface(surface);
+        const texture = c.SDL_CreateTextureFromSurface(self.renderer, surface) orelse return null;
+
+        if (self.text_cache[oldest]) |evicted| c.SDL_DestroyTexture(evicted.texture);
+        const entry: CachedText = .{
+            .key = key,
+            .texture = texture,
+            .w = surface.*.w,
+            .h = surface.*.h,
+            .last_used = self.frame,
+        };
+        self.text_cache[oldest] = entry;
+        return entry;
+    }
+
+    pub fn textWidth(self: *Ui, str: []const u8, size: FontSize) i32 {
+        const entry = self.lookupText(str, size) orelse return 0;
+        return entry.w;
+    }
+
+    pub fn textHeight(self: *Ui, size: FontSize) i32 {
+        return c.TTF_FontHeight(self.fonts[@backingInt(size)]);
+    }
+
+    /// Draws text with its top-left corner at (x, y).
+    pub fn text(self: *Ui, x: i32, y: i32, str: []const u8, size: FontSize, color: Color) void {
+        const entry = self.lookupText(str, size) orelse return;
+        _ = c.SDL_SetTextureColorMod(entry.texture, color.r, color.g, color.b);
+        var dst: c.SDL_Rect = .{ .x = x, .y = y, .w = entry.w, .h = entry.h };
+        _ = c.SDL_RenderCopy(self.renderer, entry.texture, null, &dst);
+    }
+
+    /// Draws text with its top-right corner at (right, y).
+    pub fn textRight(self: *Ui, right: i32, y: i32, str: []const u8, size: FontSize, color: Color) void {
+        self.text(right - self.textWidth(str, size), y, str, size, color);
+    }
+
+    /// Draws text centered in `rect`.
+    pub fn textCentered(self: *Ui, rect: Rect, str: []const u8, size: FontSize, color: Color) void {
+        const entry = self.lookupText(str, size) orelse return;
+        self.text(
+            rect.x + @divTrunc(rect.w - entry.w, 2),
+            rect.y + @divTrunc(rect.h - entry.h, 2),
+            str,
+            size,
+            color,
+        );
+    }
+
+    // ---- widgets ----
+
+    /// Returns true in the frame the button is clicked (pressed and released
+    /// while the pointer is over it).
+    pub fn button(self: *Ui, id: u32, rect: Rect, label: []const u8, kind: ButtonKind, enabled: bool) bool {
+        const hovered = enabled and rect.contains(self.mouse_x, self.mouse_y);
+        if (hovered and self.mouse_pressed) self.active = id;
+        const pressed = hovered and self.mouse_down and self.active == id;
+        const clicked = hovered and self.mouse_released and self.active == id;
+
+        const fill = if (!enabled) theme.control_pressed else switch (kind) {
+            .primary => if (pressed) theme.accent_pressed else if (hovered) theme.accent_hover else theme.accent,
+            .secondary => if (pressed) theme.control_pressed else if (hovered) theme.control_hover else theme.control,
+            .danger => if (pressed) theme.danger_pressed else if (hovered) theme.danger_hover else theme.danger,
+        };
+        self.fillRect(rect, fill);
+        if (kind == .secondary or !enabled) self.strokeRect(rect, theme.border);
+        self.textCentered(rect, label, .body, if (enabled) theme.text else theme.text_disabled);
+        return clicked;
+    }
+
+    /// A single-line field that accepts digits and, if `decimal` is set, one
+    /// decimal point. Click it or press Tab to give it keyboard focus.
+    pub fn numberField(self: *Ui, id: u32, rect: Rect, field: *TextField, decimal: bool, enabled: bool) void {
+        if (enabled and self.field_count < self.field_ids.len) {
+            self.field_ids[self.field_count] = id;
+            self.field_count += 1;
+        }
+        if (!enabled and self.focus == id) self.focus = null;
+
+        const hovered = enabled and rect.contains(self.mouse_x, self.mouse_y);
+        if (hovered and self.mouse_pressed) {
+            self.focus = id;
+            self.focus_claimed = true;
+        }
+        const focused = self.focus == id;
+
+        if (focused) {
+            var remaining = self.backspaces;
+            while (remaining > 0 and field.len > 0) : (remaining -= 1) field.len -= 1;
+            for (self.typedText()) |char| {
+                if (field.len >= field.buffer.len - 1) break;
+                const is_digit = char >= '0' and char <= '9';
+                const is_point = decimal and char == '.' and std.mem.indexOfScalar(u8, field.slice(), '.') == null;
+                if (is_digit or is_point) {
+                    field.buffer[field.len] = char;
+                    field.len += 1;
+                }
+            }
+        }
+
+        self.fillRect(rect, theme.field);
+        self.strokeRect(rect, if (focused) theme.accent else if (hovered) theme.text_dim else theme.border);
+        const text_y = rect.y + @divTrunc(rect.h - self.textHeight(.body), 2);
+        self.text(rect.x + 10, text_y, field.slice(), .body, if (enabled) theme.text else theme.text_disabled);
+
+        // Blinking caret.
+        if (focused and (self.frame / 30) % 2 == 0) {
+            const caret_x = rect.x + 11 + self.textWidth(field.slice(), .body);
+            self.line(caret_x, rect.y + 7, caret_x, rect.y + rect.h - 8, theme.text);
+        }
+    }
+
+    /// `fraction` is clamped to [0, 1].
+    pub fn progressBar(self: *Ui, rect: Rect, fraction: f32, fill: Color) void {
+        self.fillRect(rect, theme.track);
+        const clamped = std.math.clamp(fraction, 0.0, 1.0);
+        const filled: i32 = @intFromFloat(@as(f32, @floatFromInt(rect.w)) * clamped);
+        if (filled > 0) self.fillRect(.{ .x = rect.x, .y = rect.y, .w = filled, .h = rect.h }, fill);
+    }
+};

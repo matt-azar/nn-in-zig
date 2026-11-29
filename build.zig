@@ -22,13 +22,14 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
-    // The GUI is written in C on top of SDL2.
-    exe.root_module.addIncludePath(b.path("src"));
-    exe.root_module.addCSourceFiles(.{
-        .root = b.path("src"),
-        .files = &.{ "draw_gui.c", "gui_options.c" },
-        .flags = &.{ "-Wall", "-Wextra" },
+    // The UI is built on SDL2. Its C headers are translated to Zig and
+    // imported as the "sdl" module.
+    const sdl_bindings = b.addTranslateC(.{
+        .root_source_file = b.path("src/sdl.h"),
+        .target = target,
+        .optimize = optimize,
     });
+    exe.root_module.addImport("sdl", sdl_bindings.createModule());
 
     // On Windows the SDL2 DLLs have to be found when the program starts, so
     // `zig build run` runs a copy of the executable that sits next to them.
@@ -60,7 +61,7 @@ pub fn build(b: *std.Build) void {
             else
                 continue;
 
-            exe.root_module.addIncludePath(root.path(b, "include"));
+            sdl_bindings.addIncludePath(root.path(b, "include"));
             exe.root_module.addLibraryPath(root.path(b, "lib/x64"));
             exe.root_module.linkSystemLibrary(package.library, .{ .use_pkg_config = .no });
 
@@ -72,6 +73,8 @@ pub fn build(b: *std.Build) void {
     } else {
         exe.root_module.linkSystemLibrary("SDL2", .{});
         exe.root_module.linkSystemLibrary("SDL2_ttf", .{});
+        sdl_bindings.linkSystemLibrary("SDL2", .{});
+        sdl_bindings.linkSystemLibrary("SDL2_ttf", .{});
     }
 
     b.installArtifact(exe);
@@ -94,7 +97,7 @@ pub fn build(b: *std.Build) void {
     // SDL2. They read the MNIST files in `raw/`, so they also run from the
     // project root.
     const test_step = b.step("test", "Run unit tests");
-    for ([_][]const u8{ "src/nn.zig", "src/mnist_loader.zig", "src/preprocess.zig" }) |path| {
+    for ([_][]const u8{ "src/nn.zig", "src/mnist_loader.zig", "src/preprocess.zig", "src/canvas.zig", "src/trainer.zig" }) |path| {
         const unit_tests = b.addTest(.{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(path),
