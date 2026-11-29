@@ -54,7 +54,7 @@ The window has two halves.
 
 `Esc` closes the program (or, while a field is being edited, stops editing).
 
-Each epoch takes about 2 seconds on my machine.
+Each epoch takes about 2 seconds on my PC.
 
 ## Project layout
 
