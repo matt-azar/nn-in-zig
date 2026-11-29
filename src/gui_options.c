@@ -1,6 +1,6 @@
 #include "gui_options.h"
-#include <SDL2/SDL.h>
-#include <SDL2/SDL_ttf.h>
+#include <SDL.h>
+#include <SDL_ttf.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -92,6 +92,8 @@ static void append_numeric(char *target, size_t capacity, const char *text,
 }
 
 int gui_get_user_options(GuiOptions *out_opts) {
+    // main() is defined in Zig rather than through SDL_main.
+    SDL_SetMainReady();
     if (SDL_Init(SDL_INIT_VIDEO) != 0)
         return GUI_ERR_SDL;
     if (TTF_Init() != 0) {

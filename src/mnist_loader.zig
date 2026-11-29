@@ -1,6 +1,7 @@
 //! Loader for the MNIST IDX files (http://yann.lecun.com/exdb/mnist/).
 //! Paths are resolved relative to the current working directory.
 const std = @import("std");
+const Io = std.Io;
 
 pub const image_rows = 28;
 pub const image_cols = 28;
@@ -26,12 +27,14 @@ pub const Images = struct {
 };
 
 /// Loads an IDX3 image file. The caller owns the result and must call `deinit`.
-pub fn loadImages(allocator: std.mem.Allocator, file_name: []const u8) !Images {
-    const file = try std.fs.cwd().openFile(file_name, .{});
-    defer file.close();
+pub fn loadImages(allocator: std.mem.Allocator, io: Io, file_name: []const u8) !Images {
+    const file = try Io.Dir.cwd().openFile(io, file_name, .{});
+    defer file.close(io);
+    var read_buffer: [4096]u8 = undefined;
+    var file_reader = file.reader(io, &read_buffer);
+    const reader = &file_reader.interface;
 
-    var header: [16]u8 = undefined;
-    if (try file.readAll(&header) != header.len) return error.InvalidFileLength;
+    const header = reader.takeArray(16) catch return error.InvalidFileLength;
     if (std.mem.readInt(u32, header[0..4], .big) != image_magic) return error.InvalidMagicNumber;
 
     const count: usize = std.mem.readInt(u32, header[4..8], .big);
@@ -41,25 +44,27 @@ pub fn loadImages(allocator: std.mem.Allocator, file_name: []const u8) !Images {
 
     const data = try allocator.alloc(u8, count * image_size);
     errdefer allocator.free(data);
-    if (try file.readAll(data) != data.len) return error.InvalidFileLength;
+    reader.readSliceAll(data) catch return error.InvalidFileLength;
 
     return .{ .data = data, .count = count };
 }
 
 /// Loads an IDX1 label file. Every label is guaranteed to be less than
 /// `num_classes`. The caller owns the returned slice.
-pub fn loadLabels(allocator: std.mem.Allocator, file_name: []const u8) ![]u8 {
-    const file = try std.fs.cwd().openFile(file_name, .{});
-    defer file.close();
+pub fn loadLabels(allocator: std.mem.Allocator, io: Io, file_name: []const u8) ![]u8 {
+    const file = try Io.Dir.cwd().openFile(io, file_name, .{});
+    defer file.close(io);
+    var read_buffer: [4096]u8 = undefined;
+    var file_reader = file.reader(io, &read_buffer);
+    const reader = &file_reader.interface;
 
-    var header: [8]u8 = undefined;
-    if (try file.readAll(&header) != header.len) return error.InvalidFileLength;
+    const header = reader.takeArray(8) catch return error.InvalidFileLength;
     if (std.mem.readInt(u32, header[0..4], .big) != label_magic) return error.InvalidMagicNumber;
 
     const count: usize = std.mem.readInt(u32, header[4..8], .big);
     const labels = try allocator.alloc(u8, count);
     errdefer allocator.free(labels);
-    if (try file.readAll(labels) != labels.len) return error.InvalidFileLength;
+    reader.readSliceAll(labels) catch return error.InvalidFileLength;
 
     for (labels) |label| {
         if (label >= num_classes) return error.InvalidLabel;
@@ -89,10 +94,11 @@ pub fn displayImage(image: *const [image_size]u8) void {
 
 test "load training set" {
     const allocator = std.testing.allocator;
+    const io = std.testing.io;
 
-    const images = try loadImages(allocator, "raw/train-images-idx3-ubyte");
+    const images = try loadImages(allocator, io, "raw/train-images-idx3-ubyte");
     defer images.deinit(allocator);
-    const labels = try loadLabels(allocator, "raw/train-labels-idx1-ubyte");
+    const labels = try loadLabels(allocator, io, "raw/train-labels-idx1-ubyte");
     defer allocator.free(labels);
 
     try std.testing.expectEqual(@as(usize, 60000), images.count);
@@ -103,10 +109,11 @@ test "load training set" {
 
 test "load test set" {
     const allocator = std.testing.allocator;
+    const io = std.testing.io;
 
-    const images = try loadImages(allocator, "raw/t10k-images-idx3-ubyte");
+    const images = try loadImages(allocator, io, "raw/t10k-images-idx3-ubyte");
     defer images.deinit(allocator);
-    const labels = try loadLabels(allocator, "raw/t10k-labels-idx1-ubyte");
+    const labels = try loadLabels(allocator, io, "raw/t10k-labels-idx1-ubyte");
     defer allocator.free(labels);
 
     try std.testing.expectEqual(@as(usize, 10000), images.count);
@@ -115,6 +122,7 @@ test "load test set" {
 
 test "wrong file type is rejected" {
     const allocator = std.testing.allocator;
-    try std.testing.expectError(error.InvalidMagicNumber, loadImages(allocator, "raw/train-labels-idx1-ubyte"));
-    try std.testing.expectError(error.InvalidMagicNumber, loadLabels(allocator, "raw/train-images-idx3-ubyte"));
+    const io = std.testing.io;
+    try std.testing.expectError(error.InvalidMagicNumber, loadImages(allocator, io, "raw/train-labels-idx1-ubyte"));
+    try std.testing.expectError(error.InvalidMagicNumber, loadLabels(allocator, io, "raw/train-images-idx3-ubyte"));
 }
