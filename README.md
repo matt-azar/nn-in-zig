@@ -1,6 +1,6 @@
 # Neural Network in Zig
 
-Written for Zig 0.17.1. Older Zig versions cannot build it; the language and build system changed incompatibly between releases.
+Written for Zig 0.17.1. (Older Zig versions cannot build it.)
 
 The program implements a simple neural network to classify handwritten digits from the MNIST dataset. Everything happens in one window: you train or load a model on the left, draw a digit on the right, and the prediction updates as you draw.
 
@@ -11,7 +11,7 @@ The program was written and tested on Linux. It also builds on Windows (x86_64).
 -   Zig 0.17.1
 -   Linux: SDL2 and SDL2_ttf development libraries (on Debian/Ubuntu: `sudo apt install libsdl2-dev libsdl2-ttf-dev`)
 -   Windows: nothing else. The official prebuilt SDL2 and SDL2_ttf libraries are downloaded automatically on the first build, and the DLLs are placed next to the executable in `zig-out\bin`.
--   A TrueType font. DejaVu Sans and Liberation Sans (Linux) and Arial (Windows, macOS) are found automatically in the usual system locations; to use another font, set the `NN_FONT` environment variable to the path of a `.ttf` file.
+-   A TrueType font. DejaVu Sans and Liberation Sans (Linux) and Arial (Windows, macOS) are found automatically in the usual system locations. To use another font, set the `NN_FONT` environment variable to the path of a `.ttf` file.
 
 ## Building and running
 
@@ -19,18 +19,6 @@ Open a terminal in the root directory of the project and run:
 
 ```bash
 zig build run
-```
-
-The build defaults to the `fast` release mode, which turns off Zig's runtime safety checks (bounds, overflow). To keep those checks, use:
-
-```bash
-zig build run -Doptimize=safe
-```
-
-To run the unit tests:
-
-```bash
-zig build test
 ```
 
 ### Windows: if the SDL2 download fails
