@@ -31,6 +31,14 @@ pub const max_loss_points = 8192;
 // Presumably this is because the model/task is too simple for dropout to be beneficial.
 const dropout_rate: f32 = 0.0;
 
+/// What the network is trained to do.
+pub const Task = enum {
+    /// Name the digit in an image. Softmax output, one per digit.
+    classify,
+    /// Reproduce the input image at the output. Sigmoid output, one per pixel.
+    autoencode,
+};
+
 pub const Kind = enum { train, load };
 pub const Status = enum(u8) { idle, running, succeeded, failed, cancelled };
 pub const Phase = enum(u8) { loading, training, evaluating, saving };
@@ -95,6 +103,7 @@ pub const Trainer = struct {
     /// A model in the old text format, imported when `model_file` does not exist.
     legacy_model_file: ?[]const u8,
     data: Dataset,
+    task: Task,
 
     /// The network being trained or loaded. The UI thread takes it with
     /// `takeNetwork` after `poll` has returned `.succeeded`.
@@ -121,8 +130,11 @@ pub const Trainer = struct {
     loss_points: [max_loss_points]Atomic(f32),
     loss_count: Atomic(u32),
 
-    /// Results; valid after `poll` has returned.
+    /// Results; valid after `poll` has returned. For `classify`, the
+    /// accuracy on the test set in percent. For `autoencode`, the mean loss
+    /// per pixel on the test set.
     accuracy: f64,
+    test_loss: f64,
     err: ?anyerror,
     /// Whether the loaded model came from `legacy_model_file`.
     loaded_legacy: bool,
@@ -135,6 +147,7 @@ pub const Trainer = struct {
         model_file: []const u8,
         legacy_model_file: ?[]const u8,
         data: Dataset,
+        task: Task,
     ) void {
         self.* = .{
             .allocator = allocator,
@@ -143,6 +156,7 @@ pub const Trainer = struct {
             .model_file = model_file,
             .legacy_model_file = legacy_model_file,
             .data = data,
+            .task = task,
             .net = null,
             .snapshot = .{},
             .kind = .train,
@@ -157,6 +171,7 @@ pub const Trainer = struct {
             .loss_points = @splat(.init(0)),
             .loss_count = .init(0),
             .accuracy = 0,
+            .test_loss = 0,
             .err = null,
             .loaded_legacy = false,
         };
@@ -185,7 +200,13 @@ pub const Trainer = struct {
         std.debug.assert(self.thread == null);
         std.debug.assert(settings.epochs >= 1 and settings.epochs <= max_epochs);
 
-        var net = try Network.initShaped(self.allocator, input_shape, settings.hidden, output_size, settings.seed);
+        var net = try Network.initConfig(self.allocator, .{
+            .input_shape = input_shape,
+            .hidden = settings.hidden,
+            .output_size = self.outputSize(),
+            .output_kind = self.outputKind(),
+            .seed = settings.seed,
+        });
         errdefer net.deinit();
         net.initializeParameters();
         try self.snapshot.prepare(self.allocator, &net);
@@ -214,9 +235,25 @@ pub const Trainer = struct {
 
         self.reset(.load);
         self.phase.store(.loading, .release);
+        // The loss curve of an earlier run says nothing about a loaded model.
+        self.loss_count.store(0, .release);
         self.thread = std.Thread.spawn(.{}, loadMain, .{self}) catch |err| {
             self.status.store(.idle, .release);
             return err;
+        };
+    }
+
+    fn outputSize(self: *const Trainer) usize {
+        return switch (self.task) {
+            .classify => output_size,
+            .autoencode => input_size,
+        };
+    }
+
+    fn outputKind(self: *const Trainer) nn.OutputKind {
+        return switch (self.task) {
+            .classify => .softmax,
+            .autoencode => .sigmoid,
         };
     }
 
@@ -224,6 +261,7 @@ pub const Trainer = struct {
         self.kind = kind;
         self.err = null;
         self.accuracy = 0;
+        self.test_loss = 0;
         self.loaded_legacy = false;
         self.cancel_requested.store(false, .release);
         self.epoch.store(0, .release);
@@ -323,9 +361,18 @@ pub const Trainer = struct {
             for (order, 0..) |sample, i| {
                 nn.normalize(images.get(sample), &input);
                 net.forward(&input, dropout_rate, .Training);
-                block_loss += net.cost(labels[sample]);
+                switch (self.task) {
+                    .classify => {
+                        block_loss += net.cost(labels[sample]);
+                        net.backpropagate(&input, labels[sample], learning_rate);
+                    },
+                    // The target is the input itself. The loss is reported per pixel.
+                    .autoencode => {
+                        block_loss += net.costTarget(&input) / input_size;
+                        net.backpropagateTarget(&input, &input, learning_rate);
+                    },
+                }
                 block_samples += 1;
-                net.backpropagate(&input, labels[sample], learning_rate);
 
                 if (block_samples == samples_per_loss_point or i == order.len - 1) {
                     self.recordLoss(block_loss / @as(f64, @floatFromInt(block_samples)));
@@ -340,7 +387,7 @@ pub const Trainer = struct {
         }
 
         self.phase.store(.evaluating, .release);
-        self.accuracy = self.evaluate(net) orelse return self.finish(.cancelled);
+        if (!self.evaluate(net)) return self.finish(.cancelled);
 
         self.phase.store(.saving, .release);
         try net.saveToDir(self.dir, self.io, self.model_file);
@@ -368,28 +415,39 @@ pub const Trainer = struct {
             break :blk imported;
         };
         const net = &self.net.?;
-        if (net.input_size != input_size or net.outputSize() != output_size) return error.ModelDoesNotFitData;
+        if (net.input_size != input_size or net.outputSize() != self.outputSize()) return error.ModelDoesNotFitData;
+        if (net.output_kind != self.outputKind()) return error.ModelDoesNotFitData;
 
         self.phase.store(.evaluating, .release);
-        self.accuracy = self.evaluate(net) orelse return self.finish(.cancelled);
+        if (!self.evaluate(net)) return self.finish(.cancelled);
         self.finish(.succeeded);
     }
 
-    /// Returns the accuracy on the test set in percent, or null if cancelled.
-    fn evaluate(self: *Trainer, net: *Network) ?f64 {
+    /// Measures the network on the test set, filling in `accuracy` or
+    /// `test_loss`. Returns false if cancelled.
+    fn evaluate(self: *Trainer, net: *Network) bool {
         const images = self.data.test_images;
         const labels = self.data.test_labels;
-        if (images.count == 0) return 0.0;
+        if (images.count == 0) return true;
 
         var input: [input_size]f32 = undefined;
         var correct: usize = 0;
+        var loss: f64 = 0;
         for (0..images.count) |i| {
-            if (i % 1000 == 0 and self.cancelled()) return null;
+            if (i % 1000 == 0 and self.cancelled()) return false;
             nn.normalize(images.get(i), &input);
             net.forward(&input, dropout_rate, .Inference);
-            if (net.predict() == labels[i]) correct += 1;
+            switch (self.task) {
+                .classify => if (net.predict() == labels[i]) {
+                    correct += 1;
+                },
+                .autoencode => loss += net.costTarget(&input) / input_size,
+            }
         }
-        return 100.0 * @as(f64, @floatFromInt(correct)) / @as(f64, @floatFromInt(images.count));
+        const count: f64 = @floatFromInt(images.count);
+        self.accuracy = 100.0 * @as(f64, @floatFromInt(correct)) / count;
+        self.test_loss = loss / count;
+        return true;
     }
 };
 
@@ -456,7 +514,7 @@ test "train in the background, then load the saved model" {
 
     const trainer = try testing.allocator.create(Trainer);
     defer testing.allocator.destroy(trainer);
-    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(5000, 1000));
+    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(5000, 1000), .classify);
     defer trainer.deinit();
 
     try trainer.startTraining(.{ .hidden = &test_hidden, .epochs = 2, .learning_rate = 1.6e-3, .seed = 7 });
@@ -498,7 +556,7 @@ test "a different architecture trains and is restored from the file" {
 
     const trainer = try testing.allocator.create(Trainer);
     defer testing.allocator.destroy(trainer);
-    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(3000, 500));
+    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(3000, 500), .classify);
     defer trainer.deinit();
 
     const hidden = [_]nn.LayerSpec{.{ .size = 20, .activation = .tanh }};
@@ -522,7 +580,7 @@ test "a convolutional network trains and is restored from the file" {
 
     const trainer = try testing.allocator.create(Trainer);
     defer testing.allocator.destroy(trainer);
-    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(3000, 500));
+    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(3000, 500), .classify);
     defer trainer.deinit();
 
     var specs: [nn.max_hidden_layers]nn.LayerSpec = undefined;
@@ -544,6 +602,43 @@ test "a convolutional network trains and is restored from the file" {
     try testing.expect(!trainer.isRunning());
 }
 
+test "an autoencoder trains, saves and loads" {
+    const data = try TestData.load();
+    defer data.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const trainer = try testing.allocator.create(Trainer);
+    defer testing.allocator.destroy(trainer);
+    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(3000, 500), .autoencode);
+    defer trainer.deinit();
+
+    const hidden = [_]nn.LayerSpec{ .{ .size = 32 }, .{ .size = 2, .activation = .tanh }, .{ .size = 32 } };
+    try trainer.startTraining(.{ .hidden = &hidden, .epochs = 2, .learning_rate = 0.002, .seed = 3 });
+    try testing.expectEqual(Status.succeeded, trainer.wait());
+
+    // The output is an image, and the loss per pixel went down.
+    try testing.expectEqual(@as(usize, input_size), trainer.net.?.outputSize());
+    try testing.expectEqual(nn.OutputKind.sigmoid, trainer.net.?.output_kind);
+    const count = trainer.loss_count.load(.acquire);
+    try testing.expect(trainer.loss_points[count - 1].load(.acquire) < trainer.loss_points[0].load(.acquire));
+    const trained_loss = trainer.test_loss;
+    try testing.expect(trained_loss > 0.0 and trained_loss < 0.4);
+
+    try trainer.startLoading();
+    try testing.expectEqual(Status.succeeded, trainer.wait());
+    try testing.expectEqual(trained_loss, trainer.test_loss);
+
+    // A classifier refuses to load an autoencoder's file.
+    const classifier = try testing.allocator.create(Trainer);
+    defer testing.allocator.destroy(classifier);
+    classifier.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(1000, 500), .classify);
+    defer classifier.deinit();
+    try classifier.startLoading();
+    try testing.expectEqual(Status.failed, classifier.wait());
+    try testing.expectEqual(@as(?anyerror, error.ModelDoesNotFitData), classifier.err);
+}
+
 test "loading a missing model fails" {
     const data = try TestData.load();
     defer data.deinit();
@@ -552,7 +647,7 @@ test "loading a missing model fails" {
 
     const trainer = try testing.allocator.create(Trainer);
     defer testing.allocator.destroy(trainer);
-    trainer.init(testing.allocator, testing.io, tmp.dir, "model", "old_model", data.subset(1000, 1000));
+    trainer.init(testing.allocator, testing.io, tmp.dir, "model", "old_model", data.subset(1000, 1000), .classify);
     defer trainer.deinit();
 
     try trainer.startLoading();
@@ -566,7 +661,7 @@ test "the old text model is imported when there is no new one" {
 
     const trainer = try testing.allocator.create(Trainer);
     defer testing.allocator.destroy(trainer);
-    trainer.init(testing.allocator, testing.io, Io.Dir.cwd(), "no-such-model-file", "mnist_model.bin", data.subset(1000, 2000));
+    trainer.init(testing.allocator, testing.io, Io.Dir.cwd(), "no-such-model-file", "mnist_model.bin", data.subset(1000, 2000), .classify);
     defer trainer.deinit();
 
     try trainer.startLoading();
@@ -583,7 +678,7 @@ test "training can be cancelled and saves nothing" {
 
     const trainer = try testing.allocator.create(Trainer);
     defer testing.allocator.destroy(trainer);
-    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(60000, 1000));
+    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(60000, 1000), .classify);
     defer trainer.deinit();
 
     try trainer.startTraining(.{ .hidden = &test_hidden, .epochs = max_epochs, .learning_rate = 1.6e-3, .seed = 7 });

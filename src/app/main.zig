@@ -3,8 +3,10 @@ const Io = std.Io;
 const c = @import("sdl");
 const mnist_loader = @import("data").mnist;
 const ModelSession = @import("model_session.zig").ModelSession;
+const trainer_mod = @import("trainer.zig");
 const DigitsView = @import("views/digits_view.zig").DigitsView;
 const WeightsView = @import("views/weights_view.zig").WeightsView;
+const AutoencoderView = @import("views/autoencoder_view.zig").AutoencoderView;
 const PlaygroundView = @import("views/playground_view.zig").PlaygroundView;
 const ui_mod = @import("ui.zig");
 const Ui = ui_mod.Ui;
@@ -23,17 +25,19 @@ const tab_bar_height = 44;
 const Tab = enum(u32) {
     digits,
     weights,
+    autoencoder,
     playground,
 
     fn label(self: Tab) []const u8 {
         return switch (self) {
             .digits => "Digits",
             .weights => "Weights",
+            .autoencoder => "Autoencoder",
             .playground => "Playground",
         };
     }
 };
-const tabs = [_]Tab{ .digits, .weights, .playground };
+const tabs = [_]Tab{ .digits, .weights, .autoencoder, .playground };
 /// Widget identifiers of the tabs; kept apart from those of the views.
 const tab_id_base = 900;
 
@@ -44,6 +48,7 @@ const App = struct {
     session: *ModelSession,
     digits: *DigitsView,
     weights: *WeightsView,
+    autoencoder: *AutoencoderView,
     playground: *PlaygroundView,
     quit: bool = false,
 
@@ -51,7 +56,7 @@ const App = struct {
         switch (event.type) {
             c.SDL_QUIT => self.quit = true,
             c.SDL_KEYDOWN => if (!self.ui.hasFocus()) switch (event.key.keysym.sym) {
-                c.SDLK_ESCAPE => if (!self.session.isBusy()) {
+                c.SDLK_ESCAPE => if (!self.session.isBusy() and !self.autoencoder.isBusy()) {
                     self.quit = true;
                 },
                 c.SDLK_SPACE => if (self.tab == .playground) self.playground.toggleRunning(self.ui),
@@ -87,6 +92,7 @@ const App = struct {
 
             if (self.session.update()) |model_event| self.digits.modelEvent(model_event);
             self.digits.update();
+            self.autoencoder.update();
             self.playground.update();
 
             self.ui.clear(theme.background);
@@ -94,6 +100,7 @@ const App = struct {
             switch (self.tab) {
                 .digits => self.digits.draw(self.ui),
                 .weights => self.weights.draw(self.ui, self.session),
+                .autoencoder => self.autoencoder.draw(self.ui),
                 .playground => self.playground.draw(self.ui),
             }
             self.ui.endFrame();
@@ -199,12 +206,13 @@ pub fn main(init: std.process.Init) !void {
     io.random(std.mem.asBytes(&seed));
     var seed_prng = std.Random.DefaultPrng.init(seed);
 
-    var session = try ModelSession.init(allocator, io, .{
+    const dataset: trainer_mod.Dataset = .{
         .train_images = train_images,
         .train_labels = train_labels,
         .test_images = test_images,
         .test_labels = test_labels,
-    });
+    };
+    var session = try ModelSession.init(allocator, io, dataset);
     defer session.deinit();
 
     var digits = DigitsView.init(allocator, renderer, &session, seed_prng.random().int(u64)) catch |err| switch (err) {
@@ -219,6 +227,12 @@ pub fn main(init: std.process.Init) !void {
     };
     defer weights.deinit();
 
+    var autoencoder = AutoencoderView.init(allocator, io, renderer, dataset, seed_prng.random().int(u64)) catch |err| switch (err) {
+        error.SdlFailed => return sdlFailure("Could not create a texture"),
+        else => |e| return e,
+    };
+    defer autoencoder.deinit();
+
     var playground = PlaygroundView.init(allocator, renderer, seed_prng.random().int(u64)) catch |err| switch (err) {
         error.SdlFailed => return sdlFailure("Could not create a texture"),
         else => |e| return e,
@@ -231,6 +245,7 @@ pub fn main(init: std.process.Init) !void {
         .session = &session,
         .digits = &digits,
         .weights = &weights,
+        .autoencoder = &autoencoder,
         .playground = &playground,
     };
 
