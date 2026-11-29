@@ -4,8 +4,11 @@ const c = @import("sdl");
 const mnist_loader = @import("data").mnist;
 const ModelSession = @import("model_session.zig").ModelSession;
 const trainer_mod = @import("trainer.zig");
+const Drawing = @import("drawing.zig").Drawing;
 const DigitsView = @import("views/digits_view.zig").DigitsView;
 const WeightsView = @import("views/weights_view.zig").WeightsView;
+const ActivationsView = @import("views/activations_view.zig").ActivationsView;
+const ImagineView = @import("views/imagine_view.zig").ImagineView;
 const AutoencoderView = @import("views/autoencoder_view.zig").AutoencoderView;
 const PlaygroundView = @import("views/playground_view.zig").PlaygroundView;
 const ui_mod = @import("ui.zig");
@@ -25,6 +28,8 @@ const tab_bar_height = 44;
 const Tab = enum(u32) {
     digits,
     weights,
+    activations,
+    imagine,
     autoencoder,
     playground,
 
@@ -32,12 +37,14 @@ const Tab = enum(u32) {
         return switch (self) {
             .digits => "Digits",
             .weights => "Weights",
+            .activations => "Activations",
+            .imagine => "Imagine",
             .autoencoder => "Autoencoder",
             .playground => "Playground",
         };
     }
 };
-const tabs = [_]Tab{ .digits, .weights, .autoencoder, .playground };
+const tabs = [_]Tab{ .digits, .weights, .activations, .imagine, .autoencoder, .playground };
 /// Widget identifiers of the tabs; kept apart from those of the views.
 const tab_id_base = 900;
 
@@ -46,8 +53,11 @@ const App = struct {
     ui: *Ui,
     tab: Tab = .digits,
     session: *ModelSession,
+    drawing: *Drawing,
     digits: *DigitsView,
     weights: *WeightsView,
+    activations: *ActivationsView,
+    imagine: *ImagineView,
     autoencoder: *AutoencoderView,
     playground: *PlaygroundView,
     quit: bool = false,
@@ -59,12 +69,20 @@ const App = struct {
                 c.SDLK_ESCAPE => if (!self.session.isBusy() and !self.autoencoder.isBusy()) {
                     self.quit = true;
                 },
-                c.SDLK_SPACE => if (self.tab == .playground) self.playground.toggleRunning(self.ui),
+                c.SDLK_SPACE => switch (self.tab) {
+                    .playground => self.playground.toggleRunning(self.ui),
+                    .imagine => self.imagine.toggleRunning(),
+                    else => {},
+                },
                 else => {},
             },
             else => {},
         }
-        if (self.tab == .digits) self.digits.handleEvent(event, self.ui);
+        switch (self.tab) {
+            .digits => self.digits.handleEvent(event, self.ui),
+            .activations => self.activations.handleEvent(event, self.ui),
+            else => {},
+        }
         self.ui.handleEvent(event);
     }
 
@@ -76,7 +94,7 @@ const App = struct {
             if (ui.tab(tab_id_base + @backingInt(tab), rect, tab.label(), self.tab == tab) and self.tab != tab) {
                 self.tab = tab;
                 ui.focus = null;
-                self.digits.drawing = false;
+                self.drawing.stopStroke();
             }
         }
         ui.line(0, tab_bar_height - 1, window_width, tab_bar_height - 1, theme.border);
@@ -91,6 +109,7 @@ const App = struct {
             while (c.SDL_PollEvent(&event) != 0) self.handleEvent(&event);
 
             if (self.session.update()) |model_event| self.digits.modelEvent(model_event);
+            self.drawing.update();
             self.digits.update();
             self.autoencoder.update();
             self.playground.update();
@@ -100,6 +119,8 @@ const App = struct {
             switch (self.tab) {
                 .digits => self.digits.draw(self.ui),
                 .weights => self.weights.draw(self.ui, self.session),
+                .activations => self.activations.draw(self.ui),
+                .imagine => self.imagine.draw(self.ui),
                 .autoencoder => self.autoencoder.draw(self.ui),
                 .playground => self.playground.draw(self.ui),
             }
@@ -215,17 +236,30 @@ pub fn main(init: std.process.Init) !void {
     var session = try ModelSession.init(allocator, io, dataset);
     defer session.deinit();
 
-    var digits = DigitsView.init(allocator, renderer, &session, seed_prng.random().int(u64)) catch |err| switch (err) {
+    var drawing = Drawing.init(allocator, renderer) catch |err| switch (err) {
         error.SdlFailed => return sdlFailure("Could not create a texture"),
         else => |e| return e,
     };
-    defer digits.deinit();
+    defer drawing.deinit();
+
+    var digits = DigitsView.init(&drawing, &session, seed_prng.random().int(u64));
 
     var weights = WeightsView.init(allocator, renderer) catch |err| switch (err) {
         error.SdlFailed => return sdlFailure("Could not create a texture"),
         else => |e| return e,
     };
     defer weights.deinit();
+
+    var activations = ActivationsView.init(allocator, renderer, &drawing, &session) catch |err| switch (err) {
+        error.SdlFailed => return sdlFailure("Could not create a texture"),
+        else => |e| return e,
+    };
+    defer activations.deinit();
+
+    var imagine = ImagineView.init(renderer, &session, seed_prng.random().int(u64)) catch |err| switch (err) {
+        error.SdlFailed => return sdlFailure("Could not create a texture"),
+    };
+    defer imagine.deinit();
 
     var autoencoder = AutoencoderView.init(allocator, io, renderer, dataset, seed_prng.random().int(u64)) catch |err| switch (err) {
         error.SdlFailed => return sdlFailure("Could not create a texture"),
@@ -243,8 +277,11 @@ pub fn main(init: std.process.Init) !void {
         .renderer = renderer,
         .ui = &ui,
         .session = &session,
+        .drawing = &drawing,
         .digits = &digits,
         .weights = &weights,
+        .activations = &activations,
+        .imagine = &imagine,
         .autoencoder = &autoencoder,
         .playground = &playground,
     };

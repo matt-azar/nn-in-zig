@@ -5,9 +5,8 @@ const Io = std.Io;
 const c = @import("sdl");
 const nn = @import("nn");
 const Network = nn.Network;
-const preprocess = @import("../preprocess.zig");
-const canvas_mod = @import("../canvas.zig");
-const Canvas = canvas_mod.Canvas;
+const drawing_mod = @import("../drawing.zig");
+const Drawing = drawing_mod.Drawing;
 const trainer_mod = @import("../trainer.zig");
 const loss_chart = @import("loss_chart.zig");
 const session_mod = @import("../model_session.zig");
@@ -43,9 +42,10 @@ const progress_rect: Rect = .{ .x = left_x, .y = 314, .w = 290, .h = 42 };
 const cancel_button_rect: Rect = .{ .x = left_x + 300, .y = 314, .w = 100, .h = 42 };
 const chart_rect: Rect = .{ .x = left_x, .y = 394, .w = left_w, .h = 130 };
 
-const canvas_rect: Rect = .{ .x = right_x, .y = 112, .w = canvas_mod.size, .h = canvas_mod.size };
+const canvas_size = 280;
+const canvas_rect: Rect = .{ .x = right_x, .y = 112, .w = canvas_size, .h = canvas_size };
 const preview_rect: Rect = .{ .x = right_x + 300, .y = 136, .w = 84, .h = 84 };
-const clear_button_rect: Rect = .{ .x = right_x + 300, .y = 112 + canvas_mod.size - 42, .w = 100, .h = 42 };
+const clear_button_rect: Rect = .{ .x = right_x + 300, .y = 112 + canvas_size - 42, .w = 100, .h = 42 };
 const bars_top = 442;
 const bar_row_height = 20;
 
@@ -59,15 +59,10 @@ fn id(widget: Id) u32 {
 const MessageKind = enum { info, success, warning, failure };
 
 pub const DigitsView = struct {
-    allocator: std.mem.Allocator,
-    renderer: *c.SDL_Renderer,
-    canvas_texture: *c.SDL_Texture,
-    preview_texture: *c.SDL_Texture,
-
-    canvas: *Canvas,
-    drawing: bool = false,
-    last_x: i32 = 0,
-    last_y: i32 = 0,
+    /// The digit being drawn, shared with other tabs.
+    drawing: *Drawing,
+    /// The version of the drawing the prediction was made for.
+    predicted_version: ?u32 = null,
 
     /// The shared model: the network used for predictions and its trainer.
     session: *ModelSession,
@@ -78,9 +73,6 @@ pub const DigitsView = struct {
     epochs_field: ui_mod.TextField = .init(default_epochs),
     rate_field: ui_mod.TextField = .init(default_learning_rate),
 
-    /// What the network sees: the canvas downscaled to 28x28 and centered.
-    preview: [canvas_mod.image_size]u8 = @splat(0),
-    canvas_blank: bool = true,
     have_prediction: bool = false,
     probabilities: [trainer_mod.output_size]f32 = @splat(0),
     predicted: usize = 0,
@@ -89,48 +81,12 @@ pub const DigitsView = struct {
     message_len: usize = 0,
     message_kind: MessageKind = .info,
 
-    pub fn init(
-        allocator: std.mem.Allocator,
-        renderer: *c.SDL_Renderer,
-        session: *ModelSession,
-        seed: u64,
-    ) !DigitsView {
-        const canvas_texture = c.SDL_CreateTexture(
-            renderer,
-            c.SDL_PIXELFORMAT_ARGB8888,
-            c.SDL_TEXTUREACCESS_STREAMING,
-            canvas_mod.size,
-            canvas_mod.size,
-        ) orelse return error.SdlFailed;
-        errdefer c.SDL_DestroyTexture(canvas_texture);
-
-        const preview_texture = c.SDL_CreateTexture(
-            renderer,
-            c.SDL_PIXELFORMAT_ARGB8888,
-            c.SDL_TEXTUREACCESS_STREAMING,
-            canvas_mod.image_side,
-            canvas_mod.image_side,
-        ) orelse return error.SdlFailed;
-        errdefer c.SDL_DestroyTexture(preview_texture);
-
-        const canvas = try allocator.create(Canvas);
-        canvas.init();
-
+    pub fn init(drawing: *Drawing, session: *ModelSession, seed: u64) DigitsView {
         return .{
-            .allocator = allocator,
-            .renderer = renderer,
-            .canvas_texture = canvas_texture,
-            .preview_texture = preview_texture,
-            .canvas = canvas,
+            .drawing = drawing,
             .session = session,
             .seed_prng = std.Random.DefaultPrng.init(seed),
         };
-    }
-
-    pub fn deinit(self: *DigitsView) void {
-        self.allocator.destroy(self.canvas);
-        c.SDL_DestroyTexture(self.preview_texture);
-        c.SDL_DestroyTexture(self.canvas_texture);
     }
 
     fn setMessage(self: *DigitsView, kind: MessageKind, comptime format: []const u8, args: anytype) void {
@@ -231,68 +187,31 @@ pub const DigitsView = struct {
         self.epochs_field.set(std.fmt.bufPrint(&buffer, "{d}", .{next}) catch "1");
     }
 
-    /// Recomputes the network input and the prediction from the canvas.
+    /// Recomputes the prediction for the current drawing.
     fn updatePrediction(self: *DigitsView) void {
-        self.canvas.downscale(&self.preview);
-        // MNIST digits are centered by their center of mass.
-        preprocess.centerByMass(&self.preview);
-        self.canvas_blank = self.canvas.isBlank();
-
+        self.predicted_version = self.drawing.version;
         self.have_prediction = false;
         if (self.session.net) |*net| {
-            if (!self.canvas_blank) {
-                var input: [trainer_mod.input_size]f32 = undefined;
-                nn.normalize(&self.preview, &input);
-                net.forward(&input, 0.0, .Inference);
+            if (!self.drawing.blank) {
+                net.forward(&self.drawing.input, 0.0, .Inference);
                 @memcpy(&self.probabilities, net.output());
                 self.predicted = net.predict();
                 self.have_prediction = true;
             }
         }
-
-        var pixels: [canvas_mod.image_size]u32 = undefined;
-        for (self.preview, &pixels) |value, *pixel| {
-            const v: u32 = value;
-            pixel.* = 0xFF000000 | (v << 16) | (v << 8) | v;
-        }
-        _ = c.SDL_UpdateTexture(self.preview_texture, null, &pixels, canvas_mod.image_side * @sizeOf(u32));
     }
 
     // ---- events ----
 
     /// Only called while the tab is visible.
     pub fn handleEvent(self: *DigitsView, event: *const c.SDL_Event, ui: *const Ui) void {
-        switch (event.type) {
-            c.SDL_KEYDOWN => if (!ui.hasFocus() and event.key.keysym.sym == c.SDLK_c) self.canvas.clear(),
-            c.SDL_MOUSEBUTTONDOWN => if (event.button.button == c.SDL_BUTTON_LEFT and
-                canvas_rect.contains(event.button.x, event.button.y))
-            {
-                self.drawing = true;
-                self.last_x = event.button.x - canvas_rect.x;
-                self.last_y = event.button.y - canvas_rect.y;
-                self.canvas.stamp(self.last_x, self.last_y);
-            },
-            c.SDL_MOUSEBUTTONUP => if (event.button.button == c.SDL_BUTTON_LEFT) {
-                self.drawing = false;
-            },
-            c.SDL_MOUSEMOTION => if (self.drawing) {
-                const x = event.motion.x - canvas_rect.x;
-                const y = event.motion.y - canvas_rect.y;
-                self.canvas.stroke(self.last_x, self.last_y, x, y);
-                self.last_x = x;
-                self.last_y = y;
-            },
-            else => {},
-        }
+        if (event.type == c.SDL_KEYDOWN and !ui.hasFocus() and event.key.keysym.sym == c.SDLK_c) self.drawing.clear();
+        self.drawing.handleEvent(event, canvas_rect);
     }
 
     /// Called every frame, whether or not the tab is visible.
     pub fn update(self: *DigitsView) void {
-        if (self.canvas.dirty) {
-            self.canvas.dirty = false;
-            _ = c.SDL_UpdateTexture(self.canvas_texture, null, &self.canvas.pixels, canvas_mod.size * @sizeOf(u32));
-            self.updatePrediction();
-        }
+        if (self.predicted_version != self.drawing.version) self.updatePrediction();
     }
 
     // ---- drawing ----
@@ -380,22 +299,14 @@ pub const DigitsView = struct {
         ui.panel(right_card, theme.panel, theme.border);
         ui.text(right_x, 70, "Draw a digit", .heading, theme.text);
 
-        // Canvas.
-        var canvas_dst: c.SDL_Rect = .{ .x = canvas_rect.x, .y = canvas_rect.y, .w = canvas_rect.w, .h = canvas_rect.h };
-        _ = c.SDL_RenderCopy(self.renderer, self.canvas_texture, null, &canvas_dst);
-        ui.strokeRect(canvas_rect.inset(-1), theme.border);
-        if (self.canvas_blank) {
-            ui.textCentered(canvas_rect, "Draw here with the mouse", .small, theme.text_disabled);
-        }
+        self.drawing.drawCanvas(ui, canvas_rect);
 
         // What the network sees.
         ui.text(preview_rect.x, 112, "Network input", .small, theme.text_dim);
-        var preview_dst: c.SDL_Rect = .{ .x = preview_rect.x, .y = preview_rect.y, .w = preview_rect.w, .h = preview_rect.h };
-        _ = c.SDL_RenderCopy(self.renderer, self.preview_texture, null, &preview_dst);
-        ui.strokeRect(preview_rect.inset(-1), theme.border);
+        self.drawing.drawPreview(ui, preview_rect);
         ui.text(preview_rect.x, preview_rect.y + preview_rect.h + 8, "28 x 28, centered", .small, theme.text_disabled);
 
-        if (ui.button(id(.clear), clear_button_rect, "Clear", .secondary, !self.canvas_blank)) self.canvas.clear();
+        if (ui.button(id(.clear), clear_button_rect, "Clear", .secondary, !self.drawing.blank)) self.drawing.clear();
 
         // Prediction.
         ui.text(right_x, 412, "Prediction", .small, theme.text_dim);
