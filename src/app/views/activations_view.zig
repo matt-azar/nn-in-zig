@@ -8,6 +8,7 @@ const Network = nn.Network;
 const drawing_mod = @import("../drawing.zig");
 const Drawing = drawing_mod.Drawing;
 const ModelSession = @import("../model_session.zig").ModelSession;
+const help = @import("../help.zig");
 const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
@@ -282,7 +283,7 @@ pub const ActivationsView = struct {
         var buffer: [64]u8 = undefined;
 
         ui.panel(left_card, theme.panel, theme.border);
-        ui.text(left_x, 70, "Input", .heading, theme.text);
+        ui.headingWithHelp(left_x, 70, "Input", &help.evidence);
         self.drawing.drawCanvas(ui, canvas_rect);
         if (ui.button(clear_id, clear_button_rect, "Clear", .secondary, !self.drawing.blank)) self.drawing.clear();
 
@@ -335,7 +336,7 @@ pub const ActivationsView = struct {
         var buffer: [128]u8 = undefined;
 
         ui.panel(right_card, theme.panel, theme.border);
-        ui.text(layers_area.x, 70, "Layers", .heading, theme.text);
+        ui.headingWithHelp(layers_area.x, 70, "Layers", &help.layers);
 
         const net = &(self.session.net orelse {
             ui.textCentered(layers_area, "Train or load a model on the Digits tab", .body, theme.text_disabled);

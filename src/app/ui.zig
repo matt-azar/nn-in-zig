@@ -97,6 +97,12 @@ pub const TextField = struct {
     }
 };
 
+/// The contents of a help popup.
+pub const HelpTopic = struct {
+    title: []const u8,
+    paragraphs: []const []const u8,
+};
+
 const CachedText = struct {
     key: u64,
     texture: *c.SDL_Texture,
@@ -129,6 +135,14 @@ pub const Ui = struct {
     focus_claimed: bool = false,
     field_ids: [8]u32 = undefined,
     field_count: usize = 0,
+
+    /// The help popup that is open, if any. While it is open it takes all
+    /// input; see `beginModal`.
+    help: ?*const HelpTopic = null,
+    /// The real pointer position, kept while it is hidden from the widgets
+    /// underneath the popup.
+    saved_mouse_x: i32 = 0,
+    saved_mouse_y: i32 = 0,
 
     frame: u64 = 0,
     text_cache: [192]?CachedText = @splat(null),
@@ -167,6 +181,23 @@ pub const Ui = struct {
 
     /// Feed every SDL event of the frame through this.
     pub fn handleEvent(self: *Ui, event: *const c.SDL_Event) void {
+        if (self.help != null) {
+            // A click or a key press closes the popup and does nothing else.
+            switch (event.type) {
+                c.SDL_MOUSEMOTION => {
+                    self.mouse_x = event.motion.x;
+                    self.mouse_y = event.motion.y;
+                },
+                c.SDL_MOUSEBUTTONDOWN => self.help = null,
+                c.SDL_MOUSEBUTTONUP => self.mouse_down = false,
+                c.SDL_KEYDOWN => switch (event.key.keysym.sym) {
+                    c.SDLK_ESCAPE, c.SDLK_RETURN, c.SDLK_KP_ENTER, c.SDLK_SPACE => self.help = null,
+                    else => {},
+                },
+                else => {},
+            }
+            return;
+        }
         switch (event.type) {
             c.SDL_MOUSEMOTION => {
                 self.mouse_x = event.motion.x;
@@ -316,6 +347,19 @@ pub const Ui = struct {
         return entry.w;
     }
 
+    /// The width of `str` without drawing or caching it.
+    pub fn measure(self: *Ui, str: []const u8, size: FontSize) i32 {
+        if (str.len == 0) return 0;
+        var buffer: [256]u8 = undefined;
+        const n = @min(str.len, buffer.len - 1);
+        @memcpy(buffer[0..n], str[0..n]);
+        buffer[n] = 0;
+        var width: c_int = 0;
+        var height: c_int = 0;
+        if (c.TTF_SizeUTF8(self.fonts[@backingInt(size)], &buffer, &width, &height) != 0) return 0;
+        return width;
+    }
+
     pub fn textHeight(self: *Ui, size: FontSize) i32 {
         return c.TTF_FontHeight(self.fonts[@backingInt(size)]);
     }
@@ -446,6 +490,130 @@ pub const Ui = struct {
             self.fillRect(.{ .x = rect.x, .y = rect.y + rect.h - 3, .w = rect.w, .h = 3 }, theme.accent);
         }
         return clicked;
+    }
+
+    // ---- help ----
+
+    /// A small "?" that opens the help popup for `topic` when clicked.
+    /// Drawn dim so that it stays out of the way.
+    pub fn helpIcon(self: *Ui, x: i32, y: i32, topic: *const HelpTopic) void {
+        const rect: Rect = .{ .x = x, .y = y, .w = 16, .h = 16 };
+        const hovered = rect.inset(-3).contains(self.mouse_x, self.mouse_y);
+        self.strokeRect(rect, if (hovered) theme.text_dim else theme.border);
+        self.textCentered(rect, "?", .small, if (hovered) theme.text else theme.text_disabled);
+        if (hovered and self.mouse_pressed) {
+            self.help = topic;
+            self.focus_claimed = true;
+        }
+    }
+
+    /// Draws a heading followed by a help icon.
+    pub fn headingWithHelp(self: *Ui, x: i32, y: i32, title: []const u8, topic: *const HelpTopic) void {
+        self.text(x, y, title, .heading, theme.text);
+        self.helpIcon(x + self.textWidth(title, .heading) + 10, y + 7, topic);
+    }
+
+    /// Draws a label followed by a help icon.
+    pub fn labelWithHelp(self: *Ui, x: i32, y: i32, label: []const u8, size: FontSize, color: Color, topic: *const HelpTopic) void {
+        self.text(x, y, label, size, color);
+        const offset: i32 = if (size == .small) 0 else 2;
+        self.helpIcon(x + self.textWidth(label, size) + 8, y + offset, topic);
+    }
+
+    /// Whether a popup is open and has the input to itself.
+    pub fn modalOpen(self: *const Ui) bool {
+        return self.help != null;
+    }
+
+    /// Call before drawing what lies underneath an open popup: hides the
+    /// pointer from those widgets so that they neither highlight nor react.
+    pub fn beginModal(self: *Ui) void {
+        self.saved_mouse_x = self.mouse_x;
+        self.saved_mouse_y = self.mouse_y;
+        self.mouse_x = -10000;
+        self.mouse_y = -10000;
+        self.mouse_pressed = false;
+        self.mouse_released = false;
+        self.typed_len = 0;
+        self.backspaces = 0;
+        self.tab_pressed = false;
+    }
+
+    /// Call after drawing what lies underneath: draws the popup on top.
+    pub fn endModal(self: *Ui, window_width: i32, window_height: i32) void {
+        self.mouse_x = self.saved_mouse_x;
+        self.mouse_y = self.saved_mouse_y;
+        const topic = self.help orelse return;
+
+        // Dim everything else.
+        _ = c.SDL_SetRenderDrawBlendMode(self.renderer, c.SDL_BLENDMODE_BLEND);
+        self.fillRect(.{ .x = 0, .y = 0, .w = window_width, .h = window_height }, .{ .r = 0, .g = 0, .b = 0, .a = 150 });
+        _ = c.SDL_SetRenderDrawBlendMode(self.renderer, c.SDL_BLENDMODE_NONE);
+
+        const padding = 24;
+        const width = @min(700, window_width - 40);
+        const inner = width - 2 * padding;
+        const title_height = self.textHeight(.heading) + 14;
+        const paragraph_gap = 10;
+        const footer_height = 30;
+
+        var body_height: i32 = 0;
+        for (topic.paragraphs) |paragraph| body_height += self.wrapped(paragraph, inner, 0, 0, false) + paragraph_gap;
+        const height = padding + title_height + body_height + footer_height + padding - paragraph_gap;
+
+        const panel_rect: Rect = .{
+            .x = @divTrunc(window_width - width, 2),
+            .y = @max(@divTrunc(window_height - height, 2), 8),
+            .w = width,
+            .h = height,
+        };
+        self.panel(panel_rect, theme.panel, theme.text_dim);
+
+        const x = panel_rect.x + padding;
+        var y = panel_rect.y + padding;
+        self.text(x, y, topic.title, .heading, theme.text);
+        y += title_height;
+        for (topic.paragraphs) |paragraph| {
+            y += self.wrapped(paragraph, inner, x, y, true) + paragraph_gap;
+        }
+        self.textRight(panel_rect.x + width - padding, panel_rect.y + height - padding - 14, "Click anywhere or press Esc to close", .small, theme.text_disabled);
+    }
+
+    /// Lays out `paragraph` in lines of at most `max_width` pixels, drawing
+    /// them at (x, y) if `draw_it` is set. Returns the height used.
+    fn wrapped(self: *Ui, paragraph: []const u8, max_width: i32, x: i32, y: i32, draw_it: bool) i32 {
+        const size: FontSize = .body;
+        const line_height = self.textHeight(size) + 3;
+        var row: [256]u8 = undefined;
+        var line_len: usize = 0;
+        var height: i32 = 0;
+
+        var words = std.mem.tokenizeScalar(u8, paragraph, ' ');
+        while (words.next()) |word| {
+            // Try the word on the current row.
+            const start = line_len;
+            if (line_len > 0 and line_len < row.len) {
+                row[line_len] = ' ';
+                line_len += 1;
+            }
+            const n = @min(word.len, row.len - line_len);
+            @memcpy(row[line_len..][0..n], word[0..n]);
+            line_len += n;
+
+            if (start > 0 and self.measure(row[0..line_len], size) > max_width) {
+                // It does not fit: finish the row without it and start a new one.
+                if (draw_it) self.text(x, y + height, row[0..start], size, theme.text);
+                height += line_height;
+                const m = @min(word.len, row.len);
+                @memcpy(row[0..m], word[0..m]);
+                line_len = m;
+            }
+        }
+        if (line_len > 0) {
+            if (draw_it) self.text(x, y + height, row[0..line_len], size, theme.text);
+            height += line_height;
+        }
+        return height;
     }
 
     /// `fraction` is clamped to [0, 1].

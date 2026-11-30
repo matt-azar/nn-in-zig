@@ -11,6 +11,7 @@ const trainer_mod = @import("../trainer.zig");
 const loss_chart = @import("loss_chart.zig");
 const session_mod = @import("../model_session.zig");
 const ModelSession = session_mod.ModelSession;
+const help = @import("../help.zig");
 const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
@@ -226,12 +227,12 @@ pub const DigitsView = struct {
         var buffer: [96]u8 = undefined;
 
         ui.panel(left_card, theme.panel, theme.border);
-        ui.text(left_x, 70, "Model", .heading, theme.text);
+        ui.headingWithHelp(left_x, 70, "Model", &help.model);
         ui.text(left_x, 104, self.session.description(), .small, theme.text_dim);
 
         // Settings.
         const label_color = if (running) theme.text_disabled else theme.text;
-        ui.text(left_x, 140, "Hidden layers", .body, label_color);
+        ui.labelWithHelp(left_x, 140, "Hidden layers", .body, label_color, &help.hidden_layers);
         ui.textField(id(.hidden), hidden_field_rect, &self.hidden_field, .list, !running);
         ui.text(left_x, 184, "Activation", .body, label_color);
         if (ui.button(id(.activation), activation_rect, self.activation.label(), .secondary, !running)) {
@@ -268,7 +269,7 @@ pub const DigitsView = struct {
             if (ui.button(id(.load), load_button_rect, "Load saved model", .secondary, true)) self.startLoading(true);
         }
 
-        ui.text(left_x, 372, "Training loss", .small, theme.text_dim);
+        ui.labelWithHelp(left_x, 372, "Training loss", .small, theme.text_dim, &help.loss);
         loss_chart.draw(ui, chart_rect, self.session.trainer);
 
         // Accuracy.
@@ -297,7 +298,7 @@ pub const DigitsView = struct {
         var buffer: [48]u8 = undefined;
 
         ui.panel(right_card, theme.panel, theme.border);
-        ui.text(right_x, 70, "Draw a digit", .heading, theme.text);
+        ui.headingWithHelp(right_x, 70, "Draw a digit", &help.draw);
 
         self.drawing.drawCanvas(ui, canvas_rect);
 

@@ -7,6 +7,7 @@ const playground = @import("../playground.zig");
 const Session = playground.Session;
 const landscape_mod = @import("../landscape.zig");
 const Landscape = landscape_mod.Landscape;
+const help = @import("../help.zig");
 const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
@@ -266,7 +267,7 @@ pub const PlaygroundView = struct {
         var buffer: [128]u8 = undefined;
 
         ui.panel(left_card, theme.panel, theme.border);
-        ui.text(left_x, 70, "Playground", .heading, theme.text);
+        ui.headingWithHelp(left_x, 70, "Playground", &help.playground);
         ui.text(left_x, 104, "A network with two inputs (x, y) learns to separate two classes.", .small, theme.text_dim);
 
         ui.text(left_x, 140, "Dataset", .body, theme.text);
@@ -278,7 +279,7 @@ pub const PlaygroundView = struct {
         // The layer settings are fixed while training; pause or reset to change them.
         const editable = !self.running;
         const label_color = if (editable) theme.text else theme.text_disabled;
-        ui.text(left_x, 184, "Hidden layers", .body, label_color);
+        ui.labelWithHelp(left_x, 184, "Hidden layers", .body, label_color, &help.playground_layers);
         ui.textField(id(.hidden), hidden_field_rect, &self.hidden_field, .list, editable);
         ui.text(left_x, 228, "Activation", .body, label_color);
         if (ui.button(id(.activation), activation_rect, self.activation.label(), .secondary, editable)) {
@@ -335,10 +336,10 @@ pub const PlaygroundView = struct {
     fn drawPlotCard(self: *PlaygroundView, ui: *Ui) void {
         ui.panel(right_card, theme.panel, theme.border);
         ui.text(right_x, 70, if (self.plot == .boundary) "Decision boundary" else "Loss landscape", .heading, theme.text);
-        if (ui.toggle(id(.show_boundary), .{ .x = right_x + 204, .y = 68, .w = 96, .h = 30 }, "Boundary", self.plot == .boundary, true)) {
+        if (ui.toggle(id(.show_boundary), .{ .x = right_x + 214, .y = 68, .w = 91, .h = 30 }, "Boundary", self.plot == .boundary, true)) {
             self.plot = .boundary;
         }
-        if (ui.toggle(id(.show_landscape), .{ .x = right_x + 304, .y = 68, .w = 96, .h = 30 }, "Landscape", self.plot == .landscape, true)) {
+        if (ui.toggle(id(.show_landscape), .{ .x = right_x + 309, .y = 68, .w = 91, .h = 30 }, "Landscape", self.plot == .landscape, true)) {
             self.plot = .landscape;
         }
         switch (self.plot) {
@@ -372,6 +373,7 @@ pub const PlaygroundView = struct {
         ui.text(right_x + 18, 532, "class A", .small, theme.text_dim);
         ui.fillRect(.{ .x = right_x + 84, .y = 534, .w = 12, .h = 12 }, theme.class_b);
         ui.text(right_x + 102, 532, "class B", .small, theme.text_dim);
+        ui.helpIcon(right_x + 384, 531, &help.boundary);
         ui.text(right_x, 560, "The background is the class the network predicts at each", .small, theme.text_disabled);
         ui.text(right_x, 580, "position, brighter where it is more confident.", .small, theme.text_disabled);
     }
@@ -463,6 +465,7 @@ pub const PlaygroundView = struct {
         }
         ui.text(right_x, 532, std.fmt.bufPrint(&buffer, "loss {d:.3}", .{self.landscape_range.min}) catch "", .small, theme.text_dim);
         ui.text(ramp.x + ramp.w + 8, 532, std.fmt.bufPrint(&buffer, "{d:.3}", .{self.landscape_range.max}) catch "", .small, theme.text_dim);
+        ui.helpIcon(right_x + 384, 531, &help.landscape);
 
         ui.text(right_x, 560, "The loss on a flat slice through the space of all weights,", .small, theme.text_disabled);
         ui.text(right_x, 580, "chosen to pass through the starting and the current weights.", .small, theme.text_disabled);

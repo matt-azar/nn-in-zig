@@ -63,6 +63,13 @@ const App = struct {
     quit: bool = false,
 
     fn handleEvent(self: *App, event: *const c.SDL_Event) void {
+        // An open help popup takes all input except closing the window.
+        if (self.ui.modalOpen()) {
+            if (event.type == c.SDL_QUIT) self.quit = true;
+            self.drawing.stopStroke();
+            self.ui.handleEvent(event);
+            return;
+        }
         switch (event.type) {
             c.SDL_QUIT => self.quit = true,
             c.SDL_KEYDOWN => if (!self.ui.hasFocus()) switch (event.key.keysym.sym) {
@@ -115,6 +122,8 @@ const App = struct {
             self.playground.update();
 
             self.ui.clear(theme.background);
+            const modal = self.ui.modalOpen();
+            if (modal) self.ui.beginModal();
             self.drawTabBar();
             switch (self.tab) {
                 .digits => self.digits.draw(self.ui),
@@ -124,6 +133,8 @@ const App = struct {
                 .autoencoder => self.autoencoder.draw(self.ui),
                 .playground => self.playground.draw(self.ui),
             }
+            // A popup opened during this frame is drawn from the next one.
+            if (modal) self.ui.endModal(window_width, window_height);
             self.ui.endFrame();
             c.SDL_RenderPresent(self.renderer);
 

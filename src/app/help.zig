@@ -1,0 +1,165 @@
+//! The text of the help popups: one topic per section of the window.
+//! Written for readers new to machine learning: correct terms, each
+//! explained where it first appears.
+const HelpTopic = @import("ui.zig").HelpTopic;
+
+pub const model: HelpTopic = .{
+    .title = "Training a model",
+    .paragraphs = &.{
+        "A neural network is a function with many adjustable numbers, called weights. This one takes the 784 pixel values of a 28 x 28 image and outputs 10 numbers: the probability it assigns to each digit.",
+        "Training finds weights that make those outputs correct. The network is shown the 60,000 MNIST training images one at a time. For each image it computes the loss, a number that is large when the correct digit got a low probability. Backpropagation then computes the gradient: how the loss changes with each weight. Every weight is moved a small step in the direction that lowers the loss. This method is called stochastic gradient descent.",
+        "Epochs: the number of passes over the whole training set.",
+        "Learning rate: the size of each step. Too small and training is slow. Too large and the loss stops falling or grows. Here the rate is multiplied by 0.9 after each epoch.",
+        "Activation: a function applied to the output of each neuron. Without one, any stack of layers would behave like a single layer. ReLU, which outputs max(0, x), is the usual choice.",
+        "Test accuracy: the share of 10,000 images not used in training that the model classifies correctly. It estimates how well the model does on digits it has not seen.",
+    },
+};
+
+pub const hidden_layers: HelpTopic = .{
+    .title = "Hidden layers",
+    .paragraphs = &.{
+        "The layers between the input (784 pixels) and the output (10 digits). List them in order, separated by commas. Leave the field empty for none.",
+        "A number, such as 64, is a fully connected (dense) layer with that many neurons. Each neuron computes a weighted sum of all outputs of the previous layer.",
+        "c8 is a convolution layer with 8 filters. A filter is a small grid of weights, 3 x 3 unless stated, that is slid across the image. Its output is a new image, called a feature map, that is bright wherever the filter's pattern occurs. c8k5 uses 5 x 5 filters.",
+        "p is 2 x 2 max pooling. It keeps the largest value in each 2 x 2 block, which halves the width and height.",
+        "Convolution and pooling layers must come before dense layers.",
+        "Examples: \"32, 64\" is two dense layers. \"c8, p, c16, p, 64\" is a small convolutional network. It is more accurate on images and takes about 30 times longer to train.",
+    },
+};
+
+pub const playground_layers: HelpTopic = .{
+    .title = "Hidden layers",
+    .paragraphs = &.{
+        "The layers between the input (the x and y of a point) and the output (one probability per class). List their sizes in order, separated by commas.",
+        "Each number is a fully connected (dense) layer with that many neurons. Each neuron computes a weighted sum of all outputs of the previous layer and applies the activation function.",
+        "More neurons and more layers let the network form more complicated boundaries, and give it more weights to train.",
+        "Leave the field empty for no hidden layers. The network can then only separate the classes with a straight line.",
+        "The layers can be changed while training is paused. The change takes effect at the next Start or Reset and starts training over.",
+    },
+};
+
+pub const loss: HelpTopic = .{
+    .title = "Training loss",
+    .paragraphs = &.{
+        "The loss measures how wrong the model's outputs are. Training tries to make it small.",
+        "For classification the loss is the cross-entropy: minus the logarithm of the probability the model gave the correct answer. A confident correct answer gives a loss near 0. A confident wrong answer gives a large loss.",
+        "On the Autoencoder tab the loss is the binary cross-entropy between each output pixel and the matching input pixel, averaged over the pixels.",
+        "Each point of the curve is the average loss over 1,000 consecutive training images. Vertical lines mark the end of each epoch.",
+        "The vertical axis is logarithmic: equal distances are equal ratios. The curve is noisy because every point comes from different images. Read the trend: it should fall quickly at first, then slowly.",
+        "A curve that is flat from the start, or rising, usually means the learning rate is too large.",
+    },
+};
+
+pub const draw: HelpTopic = .{
+    .title = "Drawing and prediction",
+    .paragraphs = &.{
+        "Draw a digit with the left mouse button. The model classifies it continuously.",
+        "Network input: the model does not see the drawing directly. The drawing is reduced to 28 x 28 pixels and shifted so that its centre of mass is in the middle, because the MNIST training images were prepared that way. A model performs worse on inputs that differ from its training data.",
+        "Prediction: the output layer applies softmax, which turns its 10 raw outputs into positive numbers that sum to 1. The bars show these numbers. They can be read as the model's probability for each digit. The prediction is the digit with the largest one.",
+        "A high probability means the model is confident, not that it is right. Models can be confidently wrong, especially on drawings unlike the training images.",
+    },
+};
+
+pub const weights: HelpTopic = .{
+    .title = "First-layer weights",
+    .paragraphs = &.{
+        "A neuron in a dense layer multiplies each of its inputs by a weight and adds the results. A neuron in the first layer has one weight per pixel, so its 784 weights can be drawn as a 28 x 28 image. Each tile is one neuron.",
+        "Orange marks positive weights: ink at that pixel raises the neuron's output. Blue marks negative weights: ink there lowers it. Dark means the weight is near zero and the pixel is ignored. Each tile is scaled to its own largest weight.",
+        "Before training the weights are random. Training shapes them into detectors for strokes and parts of digits.",
+        "If the first layer is a convolution, each tile is one filter instead: a small grid of weights, for example 3 x 3, that is applied at every position of the image.",
+        "Only the first layer is shown, because only its weights correspond to pixels. Later layers take the outputs of earlier layers as their inputs.",
+        "While a model is training, the tiles show its weights as they change.",
+    },
+};
+
+pub const evidence: HelpTopic = .{
+    .title = "Input and evidence",
+    .paragraphs = &.{
+        "The drawing is the same one as on the Digits tab. Draw on either.",
+        "Evidence shows how much each pixel of the network input contributes to the model's score for one digit. This kind of picture is called a saliency map or attribution map.",
+        "Orange ink raises the score of the chosen digit. Blue ink lowers it. Grey ink has little effect.",
+        "How it is computed: backpropagation gives the gradient of the digit's score with respect to each input pixel, which is how much the score would change if that pixel changed. The score is the output before softmax, called the logit. The gradient is multiplied by the pixel's value. The method is known as gradient times input.",
+        "The predicted digit is explained unless you click another digit. Click the chosen digit again to return to the prediction.",
+        "This is an approximation. It describes the model's behaviour near this particular drawing, not a general rule.",
+    },
+};
+
+pub const layers: HelpTopic = .{
+    .title = "Layer activations",
+    .paragraphs = &.{
+        "Each row is one layer of the model, from the first hidden layer at the top to the output at the bottom. It shows the layer's activations: the values it outputs for the current drawing.",
+        "Dense layers are shown as one square per neuron. Convolution and pooling layers are shown as one small image per filter, called a feature map. A feature map is bright where that filter's pattern was found in its input.",
+        "White is a large positive value, black is zero and blue is negative. Each layer is scaled to its own largest value. Point at a cell to read its value.",
+        "The output row shows the probability of each digit.",
+        "Early layers respond to simple local features such as edges. Later layers combine these into features that separate the digits. With the ReLU activation, many neurons output exactly zero for any given input.",
+    },
+};
+
+pub const imagine: HelpTopic = .{
+    .title = "Imagine",
+    .paragraphs = &.{
+        "Training changes the weights so that the model's output matches the label of each image. Here the weights stay fixed and the image is changed instead.",
+        "There is one image per digit, starting empty. At every step, backpropagation computes the gradient of the loss for that digit with respect to the pixels, and each pixel is moved a small step to lower the loss. Pixel values are kept between 0 and 1. This is gradient descent on the input, also called activation maximization.",
+        "The result is an input that the model classifies as that digit with high confidence. It usually does not look like a digit.",
+        "The reason: the model was trained only to separate the ten classes of the training images. It has no general notion of what a digit looks like. Many inputs that mean nothing to a person lie well inside the region the model assigns to a class. Inputs constructed to exploit this are called adversarial examples.",
+        "Model's reading: the probabilities the model outputs for the selected image.",
+        "Brightness is scaled so that the brightest pixel of each image is white.",
+    },
+};
+
+pub const autoencoder: HelpTopic = .{
+    .title = "Autoencoder",
+    .paragraphs = &.{
+        "An autoencoder is a network trained to output its own input. It is useful because its middle layer, called the code or bottleneck, is small: the network has to compress the image into a few numbers and reconstruct the image from them.",
+        "Encoder: the layers from the input to the code. Decoder: the layers from the code to the output. Here the decoder mirrors the encoder.",
+        "No labels are used. The target for each image is the image itself. Learning without labels is called unsupervised learning.",
+        "Encoder layers: the sizes of the dense layers before the code. Code size: the number of values in the code. A smaller code forces stronger compression and gives blurrier reconstructions.",
+        "Test loss per pixel: the binary cross-entropy between output and input pixels, averaged over the pixels of the 10,000 test images. Lower is better.",
+        "The learning rate has to be small here. Each image has 784 target values instead of one, so the gradients are larger than in classification.",
+    },
+};
+
+pub const code_space: HelpTopic = .{
+    .title = "Code space",
+    .paragraphs = &.{
+        "With a code size of 2, the encoder turns every image into two numbers, which can be used as a position. Each dot is one of 1,500 test images, placed at its code. The colour is its true digit, which the network was never told.",
+        "Images that look alike get similar codes, so digits form clusters. Digits whose clusters overlap are ones the autoencoder cannot tell apart using two numbers.",
+        "Generated: the decoder applied to the position under the pointer. Positions between clusters decode to blends of digits. The code layer uses the tanh activation, so both values lie between -1 and 1, which are the edges of the map.",
+        "Test digits and Rebuilt: ten test images and the decoder's reconstruction from their codes. The differences show what the code failed to keep.",
+        "A low-dimensional representation learned in this way is called an embedding or a latent space.",
+    },
+};
+
+pub const playground: HelpTopic = .{
+    .title = "Playground",
+    .paragraphs = &.{
+        "A classification problem small enough to watch. Each point has two input values, its x and y position, and belongs to one of two classes. The network outputs the probability of each class.",
+        "Dataset: Spiral, Circles and XOR are standard test problems. None of them can be separated by a straight line.",
+        "Activation: the function applied to each neuron's output. ReLU learns these problems quickly. Tanh is much slower on the spiral with this plain form of gradient descent.",
+        "Learning rate: the step size of gradient descent. Speed: the number of epochs trained per frame. An epoch is one pass over the 400 points.",
+        "Loss: the average cross-entropy over the points. Accuracy: the share of points classified correctly. Both are measured on the points being trained on, so they show how well the network fits these points, not how it would do on new ones.",
+        "Reset replaces the weights with new random values. Different starting weights can give a different result.",
+    },
+};
+
+pub const boundary: HelpTopic = .{
+    .title = "Decision boundary",
+    .paragraphs = &.{
+        "The background shows the network's output at every position of the plane. The colour is the predicted class. It is brighter where the predicted probability is closer to 1.",
+        "The dark band where the two colours meet is the decision boundary: the positions where both classes get probability 0.5.",
+        "Training moves the boundary until the points lie on the side of their own colour.",
+        "The shape of the boundary depends on the network. With ReLU it is made of straight segments, and more neurons allow more segments. With Tanh or Sigmoid it is smooth. With no hidden layers it is one straight line.",
+        "A boundary that bends around individual points is fitting noise in the data. This is called overfitting.",
+    },
+};
+
+pub const landscape: HelpTopic = .{
+    .title = "Loss landscape",
+    .paragraphs = &.{
+        "The loss depends on all the weights of the network. This network has a few hundred, so the loss is a surface over a space with a few hundred dimensions. Training moves through that space towards lower loss.",
+        "The picture is a two-dimensional slice of that space. The horizontal axis runs along the straight line from the starting weights (start) to the current weights (now). The vertical axis is a random direction at right angles to it. The colour is the loss at each point of the slice. Dark is low.",
+        "The line is the path training took, projected onto the slice. Only its two ends lie exactly in the slice.",
+        "The slice is recomputed as the weights change, so the picture shifts during training.",
+        "A region of low loss is called a minimum or a valley. Gradient descent uses only the local slope, so it moves downhill from wherever it starts and can end in different valleys from different starting weights.",
+    },
+};
