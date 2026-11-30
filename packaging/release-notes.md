@@ -13,3 +13,8 @@ Needs 64-bit Windows 10 or 11.
 ## What it is
 
 A program for training small neural networks and seeing how they work. It recognises handwritten digits and has seven tabs to explore; click the small `?` next to any heading for an explanation.
+
+## New in v1.0.1
+
+- A **Descent** tab: gradient descent on a loss surface drawn in three dimensions, with a contour map beside it.
+- The loss surface on the **2D Classifier** tab is drawn as a contour map and shows the next training step as an arrow.

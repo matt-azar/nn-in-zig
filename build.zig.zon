@@ -1,6 +1,6 @@
 .{
     .name = .nn_in_zig,
-    .version = "1.0.0",
+    .version = "1.0.1",
     .fingerprint = 0xc64c249611c2d294,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
