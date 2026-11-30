@@ -1,4 +1,4 @@
-//! The "Playground" tab: a small network learns to separate two classes of
+//! The "2D Classifier" tab: a small network learns to separate two classes of
 //! points in the plane while the decision boundary is drawn as it forms.
 const std = @import("std");
 const c = @import("sdl");
@@ -36,8 +36,9 @@ const field_x = left_x + 150;
 const hidden_field_rect: Rect = .{ .x = field_x, .y = 176, .w = 250, .h = 34 };
 const activation_rect: Rect = .{ .x = field_x, .y = 220, .w = 160, .h = 34 };
 const rate_field_rect: Rect = .{ .x = field_x, .y = 264, .w = 160, .h = 34 };
-const start_button_rect: Rect = .{ .x = left_x, .y = 362, .w = 194, .h = 42 };
-const reset_button_rect: Rect = .{ .x = left_x + 206, .y = 362, .w = 194, .h = 42 };
+const start_button_rect: Rect = .{ .x = left_x, .y = 362, .w = 128, .h = 42 };
+const step_button_rect: Rect = .{ .x = left_x + 136, .y = 362, .w = 128, .h = 42 };
+const reset_button_rect: Rect = .{ .x = left_x + 272, .y = 362, .w = 128, .h = 42 };
 const plot_rect: Rect = .{ .x = right_x, .y = 112, .w = 400, .h = 400 };
 
 fn optionRect(index: usize, y: i32) Rect {
@@ -45,7 +46,7 @@ fn optionRect(index: usize, y: i32) Rect {
 }
 
 /// Widget identifiers; kept apart from those of the other tabs.
-const Id = enum(u32) { shape_first = 40, hidden = 50, activation, rate, speed_first = 55, start = 60, reset, show_boundary, show_landscape };
+const Id = enum(u32) { shape_first = 40, hidden = 50, activation, rate, speed_first = 55, start = 60, reset, show_boundary, show_landscape, step };
 
 /// What the right-hand card shows.
 const Plot = enum { boundary, landscape };
@@ -182,18 +183,30 @@ pub const PlaygroundView = struct {
         return session.net.matchesSpecs(hidden);
     }
 
-    fn start(self: *PlaygroundView, ui: *Ui) void {
+    /// Checks the settings before training. Returns false, with a message,
+    /// if they are invalid.
+    fn prepare(self: *PlaygroundView, ui: *Ui) bool {
         const rate = std.fmt.parseFloat(f32, self.rate_field.slice()) catch 0.0;
         if (!(rate > 0.0 and rate <= 1.0)) {
             self.setMessage(.warning, "Learning rate must be greater than 0 and at most 1.", .{});
-            return;
+            return false;
         }
         self.learning_rate = rate;
         // Changed layer settings take effect by starting over.
-        if (!self.sessionMatchesSettings() and !self.rebuild()) return;
+        if (!self.sessionMatchesSettings() and !self.rebuild()) return false;
         self.message_len = 0;
-        self.running = true;
         ui.focus = null;
+        return true;
+    }
+
+    fn start(self: *PlaygroundView, ui: *Ui) void {
+        if (self.prepare(ui)) self.running = true;
+    }
+
+    /// Trains for exactly one epoch: one pass over the points.
+    fn step(self: *PlaygroundView, ui: *Ui) void {
+        if (self.running or !self.prepare(ui)) return;
+        self.train(1);
     }
 
     pub fn toggleRunning(self: *PlaygroundView, ui: *Ui) void {
@@ -212,13 +225,19 @@ pub const PlaygroundView = struct {
     /// Called every frame, whether or not the tab is visible.
     pub fn update(self: *PlaygroundView) void {
         if (!self.running) return;
-        const session = &(self.session orelse return);
 
         // The learning rate can be changed while training.
         const rate = std.fmt.parseFloat(f32, self.rate_field.slice()) catch 0.0;
         if (rate > 0.0 and rate <= 1.0) self.learning_rate = rate;
 
-        for (0..speeds[self.speed]) |_| session.trainEpoch(self.learning_rate);
+        self.train(speeds[self.speed]);
+    }
+
+    /// Trains for `epochs` passes over the points and brings everything
+    /// shown up to date.
+    fn train(self: *PlaygroundView, epochs: u32) void {
+        const session = &(self.session orelse return);
+        for (0..epochs) |_| session.trainEpoch(self.learning_rate);
         session.evaluate();
         self.boundary_dirty = true;
         if (self.landscape) |*landscape| landscape.record(&session.net);
@@ -267,8 +286,7 @@ pub const PlaygroundView = struct {
         var buffer: [128]u8 = undefined;
 
         ui.panel(left_card, theme.panel, theme.border);
-        ui.headingWithHelp(left_x, 70, "Playground", &help.playground);
-        ui.text(left_x, 104, "A network with two inputs (x, y) learns to separate two classes.", .small, theme.text_dim);
+        ui.headingWithHelp(left_x, 70, "2D Classifier", &help.playground);
 
         ui.text(left_x, 140, "Dataset", .body, theme.text);
         for ([_]playground.Shape{ .spiral, .circles, .xor }, 0..) |shape, i| {
@@ -281,7 +299,7 @@ pub const PlaygroundView = struct {
         const label_color = if (editable) theme.text else theme.text_disabled;
         ui.labelWithHelp(left_x, 184, "Hidden layers", .body, label_color, &help.playground_layers);
         ui.textField(id(.hidden), hidden_field_rect, &self.hidden_field, .list, editable);
-        ui.text(left_x, 228, "Activation", .body, label_color);
+        ui.labelWithHelp(left_x, 228, "Activation", .body, label_color, &help.activation);
         if (ui.button(id(.activation), activation_rect, self.activation.label(), .secondary, editable)) {
             self.activation = self.activation.next();
         }
@@ -296,6 +314,8 @@ pub const PlaygroundView = struct {
 
         const start_label = if (self.running) "Pause" else if (self.session != null and self.session.?.epoch > 0) "Continue" else "Start";
         if (ui.button(id(.start), start_button_rect, start_label, .primary, true)) self.toggleRunning(ui);
+        // One epoch per click, for watching training a step at a time.
+        if (ui.button(id(.step), step_button_rect, "Step", .secondary, !self.running)) self.step(ui);
         if (ui.button(id(.reset), reset_button_rect, "Reset", .secondary, true)) {
             self.running = false;
             _ = self.rebuild();
@@ -320,10 +340,6 @@ pub const PlaygroundView = struct {
             writer.print(", {d} parameters", .{session.net.parameterCount()}) catch {};
             ui.text(left_x, 500, writer.buffered(), .small, theme.text_dim);
         }
-
-        ui.text(left_x, 548, "Space starts and pauses.", .small, theme.text_disabled);
-        ui.text(left_x, 568, "Reset starts over with new random weights.", .small, theme.text_disabled);
-        ui.text(left_x, 588, "Choosing a dataset generates new points.", .small, theme.text_disabled);
 
         const message_color = switch (self.message_kind) {
             .info => theme.text_dim,
@@ -374,8 +390,6 @@ pub const PlaygroundView = struct {
         ui.fillRect(.{ .x = right_x + 84, .y = 534, .w = 12, .h = 12 }, theme.class_b);
         ui.text(right_x + 102, 532, "class B", .small, theme.text_dim);
         ui.helpIcon(right_x + 384, 531, &help.boundary);
-        ui.text(right_x, 560, "The background is the class the network predicts at each", .small, theme.text_disabled);
-        ui.text(right_x, 580, "position, brighter where it is more confident.", .small, theme.text_disabled);
     }
 
     /// From dark blue (low loss) through teal and orange to pale yellow (high).
@@ -466,9 +480,5 @@ pub const PlaygroundView = struct {
         ui.text(right_x, 532, std.fmt.bufPrint(&buffer, "loss {d:.3}", .{self.landscape_range.min}) catch "", .small, theme.text_dim);
         ui.text(ramp.x + ramp.w + 8, 532, std.fmt.bufPrint(&buffer, "{d:.3}", .{self.landscape_range.max}) catch "", .small, theme.text_dim);
         ui.helpIcon(right_x + 384, 531, &help.landscape);
-
-        ui.text(right_x, 560, "The loss on a flat slice through the space of all weights,", .small, theme.text_disabled);
-        ui.text(right_x, 580, "chosen to pass through the starting and the current weights.", .small, theme.text_disabled);
-        ui.text(right_x, 600, "The line is the path training took, seen from above.", .small, theme.text_disabled);
     }
 };

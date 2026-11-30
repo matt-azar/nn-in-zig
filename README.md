@@ -7,9 +7,9 @@ The program implements a small neural network framework: networks built from ful
 -   **Digits**: train a network on the MNIST handwritten digits, then draw a digit and watch the prediction update as you draw.
 -   **Weights**: see what each neuron of the first layer has learned, as a picture.
 -   **Activations**: see what every layer makes of your drawing, and which ink speaks for or against an answer.
--   **Imagine**: see what each digit looks like to the model.
+-   **Ideal Digits**: see what each digit looks like to the model.
 -   **Autoencoder**: train a network to compress each digit to two numbers and rebuild it, then explore the map of digits it produces.
--   **Playground**: watch a tiny network learn to separate two classes of points in the plane.
+-   **2D Classifier**: watch a tiny network learn to separate two classes of points in the plane.
 
 The program was written and tested on Linux. It also builds on Windows (x86_64). I don't know if it will work without modifications on macOS.
 
@@ -46,7 +46,13 @@ The script puts the libraries in a `deps` folder in the project root (ignored by
 
 `Esc` closes the program (or, while a field is being edited, stops editing).
 
-Each section has a small `?` next to its heading. Clicking it opens an explanation of what that section shows and the terms it uses, written for readers new to machine learning. Click anywhere or press `Esc` to close it.
+Each section has a small `?` next to its heading. Clicking it opens an explanation of what that section shows and the terms it uses, written for readers new to machine learning. The window itself carries no explanatory text; it is all in these popups.
+
+-   Some explanations have several pages: use the **Previous** and **Next** buttons or the arrow keys.
+-   Links under "Further reading" open in your web browser.
+-   Press `Esc` or click outside the popup to close it.
+
+To add or change the explanations, edit `src/app/help.zig`. The comment at the top of that file shows the format; adding a page is a matter of adding one more block to a topic.
 
 ### Digits
 
@@ -81,7 +87,7 @@ Draw a digit on the left (the drawing is shared with the Digits tab) and the rig
 -   **Evidence** shows which parts of the drawing matter for one answer: orange ink speaks for the digit, blue ink against it. It normally explains the predicted digit; click another digit to ask "why not this one?".
     -   Each pixel's contribution is the gradient of that digit's output (before softmax) with respect to the pixel, times the pixel's value.
 
-### Imagine
+### Ideal Digits
 
 Training adjusts the weights to fit the images. This tab does the reverse: it keeps the weights fixed and adjusts ten images, one per digit, until the model is sure each one shows its digit. Press **Start** (or `Space`) and click any of the ten to see it large, with the model's reading of it.
 
@@ -99,12 +105,13 @@ An autoencoder is trained to reproduce its input through a narrow middle layer, 
 
 Plain gradient descent needs a small learning rate here: the default `0.0003` works, while `0.003` and above collapsed to one average digit when I tried them.
 
-### Playground
+### 2D Classifier
 
 A network with two inputs (the x and y of a point) learns to tell two classes of points apart, and the background shows what it currently predicts everywhere.
 
 -   Pick a dataset: **Spiral**, **Circles** or **XOR**.
 -   Choose the hidden layers (sizes only: the input here is not an image) and the activation, then press **Start** (or `Space`). **Speed** sets how many passes over the points are trained per frame.
+-   **Step** trains for exactly one pass over the points (one epoch) per click, for watching the boundary change a step at a time.
 -   **Reset** starts over with new random weights.
 -   **Landscape** switches the right side from the decision boundary to the loss landscape: the loss as a function of the weights, on a flat slice through the space of all weights. The slice is chosen to pass through the weights training started from and the weights now, and the line is the path training took between them, seen from above. Dark is low loss; the picture is recomputed as training moves on.
 
@@ -118,7 +125,7 @@ The `nn` module in `src/nn/` depends only on the Zig standard library and can be
 -   Three kinds of output layer: softmax with cross-entropy for classification, sigmoid with binary cross-entropy for targets between 0 and 1 (such as images), and linear with squared error.
 -   Stochastic gradient descent, with optional dropout.
 -   Single precision (`f32`) with vectorized inner loops. On my PC an MNIST epoch with the default layers takes well under a second.
--   Gradients with respect to the input as well as the weights, which is what the Activations and Imagine tabs use.
+-   Gradients with respect to the input as well as the weights, which is what the Activations and Ideal Digits tabs use.
 -   The gradients are verified in the unit tests against numerical derivatives, for every layer type, activation function and output layer.
 -   Models are saved in a small binary format with a header that records the layers and activations.
 
@@ -131,17 +138,17 @@ The source is split into a library and an application. The library parts have no
     -   `model_file.zig`: the model file format.
 -   `src/data/`: datasets, importable as the `data` module.
     -   `mnist_loader.zig`: loader for the MNIST files in `raw/`.
-    -   `points.zig`: the generated point sets of the playground.
+    -   `points.zig`: the generated point sets of the 2D Classifier tab.
 -   `src/app/`: the window.
     -   `main.zig`: startup, the tab bar and the main loop.
     -   `model_session.zig`: the MNIST model shared by the tabs.
     -   `trainer.zig`: MNIST training, testing and model loading on a background thread.
     -   `autoencoder.zig`: building autoencoders and running their two halves.
-    -   `playground.zig`: training on the playground's point sets.
-    -   `landscape.zig`: the loss landscape of a playground network.
+    -   `playground.zig`: training on the point sets of the 2D Classifier tab.
+    -   `landscape.zig`: the loss landscape of a 2D classifier network.
     -   `drawing.zig`: the digit being drawn, shared by the tabs that show it.
     -   `canvas.zig`, `preprocess.zig`: the drawing canvas and the centering of drawn digits.
     -   `ui.zig`: a small widget layer (buttons, text fields, tabs) on top of SDL2.
     -   `help.zig`: the text of the help popups.
-    -   `views/`: one file per tab.
+    -   `views/`: one file per tab. `imagine_view.zig` is the Ideal Digits tab and `playground_view.zig` the 2D Classifier tab.
     -   `sdl.h`: the SDL2 headers that the build translates to Zig.

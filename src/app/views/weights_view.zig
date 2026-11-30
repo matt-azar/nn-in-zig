@@ -199,12 +199,6 @@ pub const WeightsView = struct {
 
         ui.panel(card, theme.panel, theme.border);
         ui.headingWithHelp(40, 70, "First-layer weights", &help.weights);
-        const explanation = if (self.convolutional)
-            "Each tile is one filter of the first convolution layer: the small pattern it looks for across the image."
-        else
-            "Each tile is one neuron of the first hidden layer: the weight it gives each of the 28 x 28 input pixels.";
-        ui.text(40, 104, explanation, .small, theme.text_dim);
-
         // Legend.
         ui.fillRect(.{ .x = 40, .y = 130, .w = 12, .h = 12 }, theme.class_b);
         ui.text(58, 128, "positive", .small, theme.text_dim);
@@ -255,8 +249,6 @@ pub const WeightsView = struct {
                 self.weight_max[tile],
             }) catch "";
             ui.textRight(card.x + card.w - 20, 128, info, .small, theme.text);
-        } else {
-            ui.textRight(card.x + card.w - 20, 128, "Point at a tile for details", .small, theme.text_disabled);
         }
     }
 };

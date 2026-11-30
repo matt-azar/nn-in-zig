@@ -310,13 +310,6 @@ pub const ActivationsView = struct {
         ui.text(left_x + 16, 610, "ink that speaks for this digit", .small, theme.text_dim);
         ui.fillRect(.{ .x = left_x, .y = 634, .w = 10, .h = 10 }, theme.class_a);
         ui.text(left_x + 16, 630, "ink that speaks against it", .small, theme.text_dim);
-        ui.text(
-            left_x,
-            652,
-            if (self.chosen == null) "Showing the predicted digit" else "Click it again to follow the prediction",
-            .small,
-            theme.text_disabled,
-        );
     }
 
     fn layerTitle(layer: Network.Layer, is_output: bool, buffer: []u8) []const u8 {
@@ -477,14 +470,6 @@ pub const ActivationsView = struct {
             else
                 std.fmt.bufPrint(&buffer, "Layer {d}, map {d}: strongest response {d:.3}", .{ i + 1, hovered_unit + 1, hovered_value });
             ui.text(layers_area.x, info_y, info catch "", .small, theme.text);
-        } else {
-            ui.text(
-                layers_area.x,
-                info_y,
-                "Brighter means a stronger response; blue is negative. Point at a cell for its value.",
-                .small,
-                theme.text_disabled,
-            );
         }
     }
 };

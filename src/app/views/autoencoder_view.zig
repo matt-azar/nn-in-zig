@@ -452,8 +452,7 @@ pub const AutoencoderView = struct {
         ui.textField(id(.encoder), encoder_field_rect, &self.encoder_field, .list, !running);
         ui.text(left_x, 184, "Code size", .body, label_color);
         ui.textField(id(.code), code_field_rect, &self.code_field, .integer, !running);
-        ui.text(code_field_rect.x + code_field_rect.w + 12, 186, "2 gives a map", .small, theme.text_disabled);
-        ui.text(left_x, 228, "Activation", .body, label_color);
+        ui.labelWithHelp(left_x, 228, "Activation", .body, label_color, &help.activation);
         if (ui.button(id(.activation), activation_rect, self.activation.label(), .secondary, !running)) {
             self.activation = self.activation.next();
         }
@@ -570,8 +569,5 @@ pub const AutoencoderView = struct {
             var rebuilt_dst: c.SDL_Rect = .{ .x = strip_x + column * strip_step, .y = rebuilt_y, .w = strip_tile, .h = strip_tile };
             _ = c.SDL_RenderCopy(self.renderer, self.rebuilt_texture, &src, &rebuilt_dst);
         }
-
-        ui.text(right_x, 590, "Each dot is a test digit, placed at its two code values.", .small, theme.text_disabled);
-        ui.text(right_x, 610, "Point at the map to decode that position into an image.", .small, theme.text_disabled);
     }
 };

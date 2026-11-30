@@ -1,4 +1,4 @@
-//! The "Imagine" tab: what does each digit look like to the model?
+//! The "Ideal Digits" tab: what does each digit look like to the model?
 //!
 //! Instead of adjusting the weights to fit an image, this adjusts an image to
 //! fit the weights: starting from an empty picture, it repeatedly nudges the
@@ -37,8 +37,8 @@ const left_x = left_card.x + 20;
 const right_x = right_card.x + 20;
 const field_x = left_x + 150;
 
-const start_button_rect: Rect = .{ .x = left_x, .y = 250, .w = 194, .h = 42 };
-const reset_button_rect: Rect = .{ .x = left_x + 206, .y = 250, .w = 194, .h = 42 };
+const start_button_rect: Rect = .{ .x = left_x, .y = 162, .w = 194, .h = 42 };
+const reset_button_rect: Rect = .{ .x = left_x + 206, .y = 162, .w = 194, .h = 42 };
 const large_rect: Rect = .{ .x = right_x, .y = 108, .w = 252, .h = 252 };
 const tiles_y = 398;
 const tile_size = 38;
@@ -187,24 +187,16 @@ pub const ImagineView = struct {
         const have_model = if (self.session.net) |*net| usable(net) else false;
 
         ui.panel(left_card, theme.panel, theme.border);
-        ui.headingWithHelp(left_x, 70, "Imagine", &help.imagine);
-        ui.text(left_x, 104, "What does each digit look like to the model?", .small, theme.text_dim);
+        ui.headingWithHelp(left_x, 70, "Ideal Digits", &help.imagine);
 
-        const explanation = [_][]const u8{
-            "Training adjusts the weights to fit the images. This does",
-            "the reverse: it keeps the weights fixed and adjusts ten",
-            "images, one per digit, until the model is sure of each.",
-        };
-        for (explanation, 0..) |line, i| ui.text(left_x, 136 + 20 * @as(i32, @intCast(i)), line, .small, theme.text_dim);
-
-        ui.text(left_x, 212, "Start from", .body, theme.text);
-        if (ui.toggle(blank_id, .{ .x = field_x, .y = 204, .w = 80, .h = 34 }, "Blank", self.start == .blank, true)) {
+        ui.text(left_x, 120, "Start from", .body, theme.text);
+        if (ui.toggle(blank_id, .{ .x = field_x, .y = 112, .w = 80, .h = 34 }, "Blank", self.start == .blank, true)) {
             if (self.start != .blank) {
                 self.start = .blank;
                 self.reset();
             }
         }
-        if (ui.toggle(noise_id, .{ .x = field_x + 85, .y = 204, .w = 80, .h = 34 }, "Noise", self.start == .noise, true)) {
+        if (ui.toggle(noise_id, .{ .x = field_x + 85, .y = 112, .w = 80, .h = 34 }, "Noise", self.start == .noise, true)) {
             if (self.start != .noise) {
                 self.start = .noise;
                 self.reset();
@@ -218,24 +210,13 @@ pub const ImagineView = struct {
             self.reset();
         }
 
-        ui.text(left_x, 320, "Steps", .small, theme.text_dim);
-        ui.text(left_x, 340, std.fmt.bufPrint(&buffer, "{d}", .{self.steps}) catch "", .heading, theme.text);
-        ui.text(left_x, 384, "Model", .small, theme.text_dim);
-        ui.text(left_x, 404, self.session.description(), .small, theme.text);
-
-        const notes = [_][]const u8{
-            "The images rarely look like digits to a person, yet the",
-            "model is nearly certain about them. It has learned which",
-            "pixels separate the digits in its training data, not what",
-            "a digit is. Different models imagine differently: train",
-            "another one on the Digits tab and compare.",
-        };
-        for (notes, 0..) |line, i| ui.text(left_x, 452 + 20 * @as(i32, @intCast(i)), line, .small, theme.text_disabled);
+        ui.text(left_x, 232, "Steps", .small, theme.text_dim);
+        ui.text(left_x, 252, std.fmt.bufPrint(&buffer, "{d}", .{self.steps}) catch "", .heading, theme.text);
+        ui.text(left_x, 300, "Model", .small, theme.text_dim);
+        ui.text(left_x, 320, self.session.description(), .small, theme.text);
 
         if (!have_model) {
             ui.text(left_x, 646, "Train or load a model on the Digits tab first.", .small, theme.warning);
-        } else {
-            ui.text(left_x, 646, "Space starts and pauses.", .small, theme.text_disabled);
         }
     }
 
@@ -288,7 +269,5 @@ pub const ImagineView = struct {
             const sure = std.fmt.bufPrint(&buffer, "{d:.0}%", .{100.0 * self.confidence[digit]}) catch "";
             ui.textCentered(confidence_rect, sure, .small, theme.text_disabled);
         }
-        ui.text(right_x, 492, "Under each image: how sure the model is that it shows", .small, theme.text_disabled);
-        ui.text(right_x, 512, "that digit. Brightness is scaled so the faintest ink is visible.", .small, theme.text_disabled);
     }
 };

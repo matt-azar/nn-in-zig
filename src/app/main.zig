@@ -38,9 +38,9 @@ const Tab = enum(u32) {
             .digits => "Digits",
             .weights => "Weights",
             .activations => "Activations",
-            .imagine => "Imagine",
+            .imagine => "Ideal Digits",
             .autoencoder => "Autoencoder",
-            .playground => "Playground",
+            .playground => "2D Classifier",
         };
     }
 };
