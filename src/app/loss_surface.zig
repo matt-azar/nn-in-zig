@@ -1,4 +1,4 @@
-//! The loss landscape of a small network: the loss as a function of the
+//! The loss surface of a small network: the loss as a function of the
 //! weights, shown on a two-dimensional slice through the (much higher
 //! dimensional) space of all weights.
 //!
@@ -28,7 +28,19 @@ const max_history = 256;
 /// Upper bound on the number of values kept for the path.
 const history_budget = 2_000_000;
 
-pub const Landscape = struct {
+/// A predicted training step, as seen on a slice.
+pub const Step = struct {
+    /// Its components along the two axes of the slice, in slice units.
+    u: f32 = 0,
+    v: f32 = 0,
+    /// Its full length in weight space.
+    length: f32 = 0,
+    /// The share of that length that lies within the slice, from 0 to 1.
+    /// The rest points in directions the slice does not show.
+    in_plane: f32 = 0,
+};
+
+pub const LossSurface = struct {
     allocator: std.mem.Allocator,
     /// A copy of the network whose weights are overwritten to probe the loss.
     scratch: Network,
@@ -68,8 +80,17 @@ pub const Landscape = struct {
     records_until_keep: usize,
 
     probe: []f32,
+    /// Sum of the gradients of the loss at every point, at the center.
+    gradient: []f32,
 
-    pub fn init(allocator: std.mem.Allocator, net: *const Network, seed: u64) !Landscape {
+    /// The next training step predicted from the gradient: where one epoch
+    /// with the given learning rate would move the weights, to first order.
+    /// `pending_step` belongs to the slice being computed, `step` to the
+    /// slice shown.
+    pending_step: Step,
+    step: Step,
+
+    pub fn init(allocator: std.mem.Allocator, net: *const Network, seed: u64) !LossSurface {
         var scratch = try net.clone(allocator);
         errdefer scratch.deinit();
         const count = net.parameterCount();
@@ -89,8 +110,10 @@ pub const Landscape = struct {
         const history = try allocator.alloc(f32, if (capacity >= 8) capacity * count else 0);
         errdefer allocator.free(history);
         const probe = try allocator.alloc(f32, count);
+        errdefer allocator.free(probe);
+        const gradient = try allocator.alloc(f32, count);
 
-        var landscape: Landscape = .{
+        var surface: LossSurface = .{
             .allocator = allocator,
             .scratch = scratch,
             .parameter_count = count,
@@ -116,29 +139,32 @@ pub const Landscape = struct {
             .history_stride = 1,
             .records_until_keep = 0,
             .probe = probe,
+            .gradient = gradient,
+            .pending_step = .{},
+            .step = .{},
         };
-        landscape.shown_axis2 = try allocator.alloc(f32, count);
-        landscape.reset(net);
-        return landscape;
+        surface.shown_axis2 = try allocator.alloc(f32, count);
+        surface.reset(net);
+        return surface;
     }
 
-    pub fn deinit(self: *Landscape) void {
+    pub fn deinit(self: *LossSurface) void {
         const buffers = [_][]f32{
             self.start,        self.random_a,    self.random_b,    self.center,  self.axis1,  self.axis2,
             self.shown_center, self.shown_axis1, self.shown_axis2, self.pending, self.values, self.history,
-            self.probe,
+            self.probe,        self.gradient,
         };
         for (buffers) |buffer| self.allocator.free(buffer);
         self.scratch.deinit();
     }
 
-    /// Whether `net` has the architecture this landscape was created for.
-    pub fn fits(self: *const Landscape, net: *const Network) bool {
+    /// Whether `net` has the architecture this surface was created for.
+    pub fn fits(self: *const LossSurface, net: *const Network) bool {
         return self.scratch.sameArchitecture(net);
     }
 
     /// Starts over from the current weights of `net`, which become the start.
-    pub fn reset(self: *Landscape, net: *const Network) void {
+    pub fn reset(self: *LossSurface, net: *const Network) void {
         net.getParameters(self.start);
         const random = self.prng.random();
         for (self.random_a) |*value| value.* = random.floatNorm(f32);
@@ -154,7 +180,7 @@ pub const Landscape = struct {
 
     /// Notes that the weights of `net` have changed, and remembers them for
     /// the path.
-    pub fn record(self: *Landscape, net: *const Network) void {
+    pub fn record(self: *LossSurface, net: *const Network) void {
         self.stale = true;
         if (self.history_capacity == 0) return;
         if (self.records_until_keep > 0) {
@@ -187,7 +213,37 @@ pub const Landscape = struct {
     }
 
     /// Chooses the slice through the current weights of `net`.
-    fn begin(self: *Landscape, net: *const Network) void {
+    /// Predicts the next training step at the center of the slice being
+    /// computed. Training visits the points one at a time, each moving the
+    /// weights by the learning rate times the gradient of that point's loss;
+    /// to first order a whole epoch moves them by the learning rate times
+    /// the sum of those gradients.
+    fn predictStep(self: *LossSurface, points: *const Points, learning_rate: f32) void {
+        @memset(self.gradient, 0);
+        for (&points.positions, points.labels) |*input, label| {
+            // A gradient step of size 1 from the center changes each weight
+            // by minus its gradient.
+            self.scratch.setParameters(self.center);
+            self.scratch.forward(input, 0.0, .Training);
+            self.scratch.backpropagate(input, label, 1.0);
+            self.scratch.getParameters(self.probe);
+            for (self.gradient, self.center, self.probe) |*g, before, after| g.* += before - after;
+        }
+
+        const axis_length_squared = dot(self.axis1, self.axis1);
+        const u = -learning_rate * dot(self.gradient, self.axis1) / axis_length_squared;
+        const v = -learning_rate * dot(self.gradient, self.axis2) / axis_length_squared;
+        const length = learning_rate * @sqrt(dot(self.gradient, self.gradient));
+        const within = @sqrt(axis_length_squared) * @sqrt(u * u + v * v);
+        self.pending_step = .{
+            .u = u,
+            .v = v,
+            .length = length,
+            .in_plane = if (length > 0) @min(within / length, 1.0) else 0,
+        };
+    }
+
+    fn begin(self: *LossSurface, net: *const Network) void {
         net.getParameters(self.center);
 
         // First axis: from the start to the current weights. Before any
@@ -224,7 +280,7 @@ pub const Landscape = struct {
 
     /// The mean loss over `points` with the weights at (u, v) of the slice
     /// being computed.
-    fn lossAt(self: *Landscape, points: *const Points, u: f32, v: f32) f32 {
+    fn lossAt(self: *LossSurface, points: *const Points, u: f32, v: f32) f32 {
         for (self.probe, self.center, self.axis1, self.axis2) |*p, center, a1, a2| p.* = center + u * a1 + v * a2;
         self.scratch.setParameters(self.probe);
         var total: f32 = 0;
@@ -238,10 +294,11 @@ pub const Landscape = struct {
     /// Computes up to `rows` more rows of the slice, starting a new one from
     /// the current weights of `net` when needed. Returns true when a slice
     /// has just been completed and `values` has changed.
-    pub fn advance(self: *Landscape, net: *const Network, points: *const Points, rows: usize) bool {
+    pub fn advance(self: *LossSurface, net: *const Network, points: *const Points, learning_rate: f32, rows: usize) bool {
         if (!self.computing) {
             if (!self.stale and self.have_values) return false;
             self.begin(net);
+            self.predictStep(points, learning_rate);
         }
         var remaining = rows;
         while (remaining > 0 and self.next_row < resolution) : (remaining -= 1) {
@@ -258,13 +315,14 @@ pub const Landscape = struct {
         std.mem.swap([]f32, &self.shown_center, &self.center);
         std.mem.swap([]f32, &self.shown_axis1, &self.axis1);
         std.mem.swap([]f32, &self.shown_axis2, &self.axis2);
+        self.step = self.pending_step;
         self.have_values = true;
         self.computing = false;
         return true;
     }
 
     /// Where a set of weights falls on the slice currently shown.
-    fn project(self: *const Landscape, weights: []const f32) [2]f32 {
+    fn project(self: *const LossSurface, weights: []const f32) [2]f32 {
         var along1: f64 = 0;
         var along2: f64 = 0;
         for (weights, self.shown_center, self.shown_axis1, self.shown_axis2) |w, center, a1, a2| {
@@ -277,17 +335,17 @@ pub const Landscape = struct {
     }
 
     /// The (u, v) position of the i-th recorded point of the training path.
-    pub fn pathPoint(self: *const Landscape, i: usize) [2]f32 {
+    pub fn pathPoint(self: *const LossSurface, i: usize) [2]f32 {
         return self.project(self.history[i * self.parameter_count ..][0..self.parameter_count]);
     }
 
     /// The (u, v) position of the starting weights.
-    pub fn startPoint(self: *const Landscape) [2]f32 {
+    pub fn startPoint(self: *const LossSurface) [2]f32 {
         return self.project(self.start);
     }
 
     /// The smallest and largest loss on the slice shown.
-    pub fn range(self: *const Landscape) struct { min: f32, max: f32 } {
+    pub fn range(self: *const LossSurface) struct { min: f32, max: f32 } {
         var low = self.values[0];
         var high = self.values[0];
         for (self.values) |value| {
@@ -301,66 +359,111 @@ pub const Landscape = struct {
 const testing = std.testing;
 const classifier_2d = @import("classifier_2d.zig");
 
-fn complete(landscape: *Landscape, session: *classifier_2d.Session) void {
-    while (!landscape.advance(&session.net, &session.points, 4)) {}
+const test_learning_rate: f32 = 0.03;
+
+fn complete(surface: *LossSurface, session: *classifier_2d.Session) void {
+    while (!surface.advance(&session.net, &session.points, test_learning_rate, 4)) {}
 }
 
 test "the slice contains the starting and the current weights" {
     var session = try classifier_2d.Session.init(testing.allocator, .xor, &.{.{ .size = 8, .activation = .tanh }}, 4, 9);
     defer session.deinit();
-    var landscape = try Landscape.init(testing.allocator, &session.net, 1);
-    defer landscape.deinit();
+    var surface = try LossSurface.init(testing.allocator, &session.net, 1);
+    defer surface.deinit();
     const initial_loss = session.loss;
 
     // Before training, start and current weights coincide at the center.
-    complete(&landscape, &session);
-    try testing.expectApproxEqAbs(initial_loss, landscape.values[center_row * resolution + center_column], 1e-4);
-    try testing.expectApproxEqAbs(@as(f32, 0.0), landscape.startPoint()[0], 1e-4);
-    try testing.expect(!landscape.advance(&session.net, &session.points, 4));
+    complete(&surface, &session);
+    try testing.expectApproxEqAbs(initial_loss, surface.values[center_row * resolution + center_column], 1e-4);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), surface.startPoint()[0], 1e-4);
+    try testing.expect(!surface.advance(&session.net, &session.points, test_learning_rate, 4));
 
     for (0..150) |_| {
         session.trainEpoch(0.03);
-        landscape.record(&session.net);
+        surface.record(&session.net);
     }
     session.evaluate();
-    complete(&landscape, &session);
+    complete(&surface, &session);
 
     // The current weights are at (0, 0) and the start at (-1, 0), with the
     // losses the session measured there.
-    const at_center = landscape.values[center_row * resolution + center_column];
-    const at_start = landscape.values[center_row * resolution + start_column];
+    const at_center = surface.values[center_row * resolution + center_column];
+    const at_start = surface.values[center_row * resolution + start_column];
     try testing.expectApproxEqAbs(session.loss, at_center, 1e-4);
     try testing.expectApproxEqAbs(initial_loss, at_start, 1e-4);
     try testing.expect(at_center < at_start);
 
-    const start = landscape.startPoint();
+    const start = surface.startPoint();
     try testing.expectApproxEqAbs(@as(f32, -1.0), start[0], 1e-3);
     try testing.expectApproxEqAbs(@as(f32, 0.0), start[1], 1e-3);
 
     // The path runs from the start to the current weights.
-    try testing.expect(landscape.history_len > 2);
-    const first = landscape.pathPoint(0);
-    const last = landscape.pathPoint(landscape.history_len - 1);
+    try testing.expect(surface.history_len > 2);
+    const first = surface.pathPoint(0);
+    const last = surface.pathPoint(surface.history_len - 1);
     try testing.expectApproxEqAbs(@as(f32, -1.0), first[0], 1e-3);
     try testing.expectApproxEqAbs(@as(f32, 0.0), last[0], 1e-3);
     try testing.expectApproxEqAbs(@as(f32, 0.0), last[1], 1e-3);
 
-    const bounds = landscape.range();
+    const bounds = surface.range();
     try testing.expect(bounds.min <= at_center and bounds.max >= at_start);
+}
+
+test "the predicted step matches what an epoch of training does" {
+    var session = try classifier_2d.Session.init(testing.allocator, .circles, &.{.{ .size = 8, .activation = .tanh }}, 4, 9);
+    defer session.deinit();
+    var surface = try LossSurface.init(testing.allocator, &session.net, 1);
+    defer surface.deinit();
+
+    // Train a little, so that the slice has a direction of travel.
+    for (0..20) |_| {
+        session.trainEpoch(0.01);
+        surface.record(&session.net);
+    }
+    const learning_rate: f32 = 0.001;
+    while (!surface.advance(&session.net, &session.points, learning_rate, 8)) {}
+    const predicted = surface.step;
+    try testing.expect(predicted.length > 0);
+    try testing.expect(predicted.in_plane > 0 and predicted.in_plane <= 1);
+    // Early in training the weights keep moving the way they came.
+    try testing.expect(predicted.u > 0);
+
+    // One real epoch at the same small learning rate.
+    const count = session.net.parameterCount();
+    const before = try testing.allocator.alloc(f32, count);
+    defer testing.allocator.free(before);
+    const after = try testing.allocator.alloc(f32, count);
+    defer testing.allocator.free(after);
+    session.net.getParameters(before);
+    session.trainEpoch(learning_rate);
+    session.net.getParameters(after);
+
+    var moved: f64 = 0;
+    var along1: f64 = 0;
+    for (before, after, surface.shown_axis1) |b, a, axis| {
+        const delta: f64 = a - b;
+        moved += delta * delta;
+        along1 += delta * axis;
+    }
+    const actual_length: f32 = @floatCast(@sqrt(moved));
+    const actual_u: f32 = @floatCast(along1 / LossSurface.dot(surface.shown_axis1, surface.shown_axis1));
+    // First-order agreement: within a few percent at this learning rate.
+    try testing.expectApproxEqRel(actual_length, predicted.length, 0.05);
+    try testing.expectApproxEqRel(actual_u, predicted.u, 0.05);
 }
 
 test "the path is thinned when it gets long" {
     var session = try classifier_2d.Session.init(testing.allocator, .xor, &.{.{ .size = 4, .activation = .tanh }}, 4, 9);
     defer session.deinit();
-    var landscape = try Landscape.init(testing.allocator, &session.net, 1);
-    defer landscape.deinit();
+    var surface = try LossSurface.init(testing.allocator, &session.net, 1);
+    defer surface.deinit();
 
-    for (0..1000) |_| landscape.record(&session.net);
-    try testing.expect(landscape.history_len <= max_history);
-    try testing.expect(landscape.history_len >= max_history / 2);
-    try testing.expect(landscape.history_stride > 1);
+    for (0..1000) |_| surface.record(&session.net);
+    try testing.expect(surface.history_len <= max_history);
+    try testing.expect(surface.history_len >= max_history / 2);
+    try testing.expect(surface.history_stride > 1);
 
-    landscape.reset(&session.net);
-    try testing.expectEqual(@as(usize, 1), landscape.history_len);
-    try testing.expectEqual(@as(usize, 1), landscape.history_stride);
+    surface.reset(&session.net);
+    try testing.expectEqual(@as(usize, 1), surface.history_len);
+    try testing.expectEqual(@as(usize, 1), surface.history_stride);
 }

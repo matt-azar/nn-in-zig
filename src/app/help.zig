@@ -402,20 +402,38 @@ pub const boundary: HelpTopic = .{
     },
 };
 
-pub const landscape: HelpTopic = .{
-    .title = "Loss landscape",
+pub const loss_surface: HelpTopic = .{
+    .title = "Loss surface",
     .pages = &.{
         .{
+            .heading = "What the map shows",
             .paragraphs = &.{
                 "The loss depends on all the weights of the network. This network has a few hundred, so the loss is a surface over a space with a few hundred dimensions. Training moves through that space towards lower loss.",
-                "The picture is a two-dimensional slice of that space. The horizontal axis runs along the straight line from the starting weights (start) to the current weights (now). The vertical axis is a random direction at right angles to it. The colour is the loss at each point of the slice. Dark is low.",
-                "The line is the path training took, projected onto the slice. Only its two ends lie exactly in the slice.",
+                "The picture is a two-dimensional slice of that space. The horizontal axis runs along the straight line from the starting weights (start) to the current weights (now). The vertical axis is a random direction at right angles to it.",
+                "It is drawn like a relief map. The height is the loss, on a logarithmic scale. Colors run from blue and green for low loss, through yellow and brown, to pale for high loss. Each contour line joins points of equal loss, and every fourth line is drawn stronger. Lines close together mean the loss changes quickly there: a steep slope. The shading is as if the surface were lit from the upper left.",
+                "The white line is the path training took, projected onto the slice. Only its two ends lie exactly in the slice.",
                 "The slice is recomputed as the weights change, so the picture shifts during training.",
+            },
+        },
+        .{
+            .heading = "The next step",
+            .paragraphs = &.{
+                "The arrow at the current weights shows the next training step: the direction the weights are about to move and, to scale, how far.",
+                "Gradient descent moves the weights against the gradient of the loss, which is the direction of steepest descent. On a contour map that direction crosses the contour lines at right angles, towards lower ground. The length of the step is the learning rate times the size of the gradient, so the steps shrink as the surface flattens near a minimum.",
+                "The step shown is for one epoch: the learning rate times the sum of the gradients of all 400 points. Training actually takes 400 smaller steps, one per point, which add up to nearly the same thing.",
+            },
+        },
+        .{
+            .heading = "Reading the arrow",
+            .paragraphs = &.{
+                "Step length is the full length of the step in weight space. The arrow shows only the part of the step that lies within the slice; the percentage says how large that part is. The rest points in directions the picture cannot show, so the arrow can look as if it does not head straight downhill.",
+                "When the step is too short to see, the arrow is drawn longer and the factor is shown below the map.",
                 "A region of low loss is called a minimum or a valley. Gradient descent uses only the local slope, so it moves downhill from wherever it starts and can end in different valleys from different starting weights.",
             },
             .links = &.{
                 .{ .label = "Li et al.: Visualizing the Loss Landscape of Neural Nets", .url = "https://arxiv.org/abs/1712.09913" },
                 .{ .label = "Wikipedia: Gradient descent", .url = "https://en.wikipedia.org/wiki/Gradient_descent" },
+                .{ .label = "Wikipedia: Contour line", .url = "https://en.wikipedia.org/wiki/Contour_line" },
             },
         },
     },
