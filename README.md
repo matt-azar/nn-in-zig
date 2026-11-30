@@ -46,7 +46,13 @@ The script puts the libraries in a `deps` folder in the project root (ignored by
 
 `Esc` closes the program (or, while a field is being edited, stops editing).
 
-Each section has a small `?` next to its heading. Clicking it opens an explanation of what that section shows and the terms it uses, written for readers new to machine learning. Click anywhere or press `Esc` to close it.
+Each section has a small `?` next to its heading. Clicking it opens an explanation of what that section shows and the terms it uses, written for readers new to machine learning. The window itself carries no explanatory text; it is all in these popups.
+
+-   Some explanations have several pages: use the **Previous** and **Next** buttons or the arrow keys.
+-   Links under "Further reading" open in your web browser.
+-   Press `Esc` or click outside the popup to close it.
+
+To add or change the explanations, edit `src/app/help.zig`. The comment at the top of that file shows the format; adding a page is a matter of adding one more block to a topic.
 
 ### Digits
 

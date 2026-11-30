@@ -305,7 +305,6 @@ pub const DigitsView = struct {
         // What the network sees.
         ui.text(preview_rect.x, 112, "Network input", .small, theme.text_dim);
         self.drawing.drawPreview(ui, preview_rect);
-        ui.text(preview_rect.x, preview_rect.y + preview_rect.h + 8, "28 x 28, centered", .small, theme.text_disabled);
 
         if (ui.button(id(.clear), clear_button_rect, "Clear", .secondary, !self.drawing.blank)) self.drawing.clear();
 

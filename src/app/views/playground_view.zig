@@ -287,7 +287,6 @@ pub const PlaygroundView = struct {
 
         ui.panel(left_card, theme.panel, theme.border);
         ui.headingWithHelp(left_x, 70, "Playground", &help.playground);
-        ui.text(left_x, 104, "A network with two inputs (x, y) learns to separate two classes.", .small, theme.text_dim);
 
         ui.text(left_x, 140, "Dataset", .body, theme.text);
         for ([_]playground.Shape{ .spiral, .circles, .xor }, 0..) |shape, i| {
@@ -342,10 +341,6 @@ pub const PlaygroundView = struct {
             ui.text(left_x, 500, writer.buffered(), .small, theme.text_dim);
         }
 
-        ui.text(left_x, 548, "Space starts and pauses. Step trains for one epoch.", .small, theme.text_disabled);
-        ui.text(left_x, 568, "Reset starts over with new random weights.", .small, theme.text_disabled);
-        ui.text(left_x, 588, "Choosing a dataset generates new points.", .small, theme.text_disabled);
-
         const message_color = switch (self.message_kind) {
             .info => theme.text_dim,
             .warning => theme.warning,
@@ -395,8 +390,6 @@ pub const PlaygroundView = struct {
         ui.fillRect(.{ .x = right_x + 84, .y = 534, .w = 12, .h = 12 }, theme.class_b);
         ui.text(right_x + 102, 532, "class B", .small, theme.text_dim);
         ui.helpIcon(right_x + 384, 531, &help.boundary);
-        ui.text(right_x, 560, "The background is the class the network predicts at each", .small, theme.text_disabled);
-        ui.text(right_x, 580, "position, brighter where it is more confident.", .small, theme.text_disabled);
     }
 
     /// From dark blue (low loss) through teal and orange to pale yellow (high).
@@ -487,9 +480,5 @@ pub const PlaygroundView = struct {
         ui.text(right_x, 532, std.fmt.bufPrint(&buffer, "loss {d:.3}", .{self.landscape_range.min}) catch "", .small, theme.text_dim);
         ui.text(ramp.x + ramp.w + 8, 532, std.fmt.bufPrint(&buffer, "{d:.3}", .{self.landscape_range.max}) catch "", .small, theme.text_dim);
         ui.helpIcon(right_x + 384, 531, &help.landscape);
-
-        ui.text(right_x, 560, "The loss on a flat slice through the space of all weights,", .small, theme.text_disabled);
-        ui.text(right_x, 580, "chosen to pass through the starting and the current weights.", .small, theme.text_disabled);
-        ui.text(right_x, 600, "The line is the path training took, seen from above.", .small, theme.text_disabled);
     }
 };

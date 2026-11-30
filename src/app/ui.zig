@@ -97,10 +97,25 @@ pub const TextField = struct {
     }
 };
 
-/// The contents of a help popup.
+/// A link shown under "Further reading" in a help popup.
+pub const HelpLink = struct {
+    label: []const u8,
+    url: []const u8,
+};
+
+/// One page of a help popup.
+pub const HelpPage = struct {
+    /// Shown under the topic's title; optional.
+    heading: ?[]const u8 = null,
+    /// Each paragraph is wrapped to the width of the popup.
+    paragraphs: []const []const u8,
+    links: []const HelpLink = &.{},
+};
+
+/// The contents of a help popup: one or more pages.
 pub const HelpTopic = struct {
     title: []const u8,
-    paragraphs: []const []const u8,
+    pages: []const HelpPage,
 };
 
 const CachedText = struct {
@@ -139,10 +154,16 @@ pub const Ui = struct {
     /// The help popup that is open, if any. While it is open it takes all
     /// input; see `beginModal`.
     help: ?*const HelpTopic = null,
-    /// The real pointer position, kept while it is hidden from the widgets
+    help_page: usize = 0,
+    /// Set when a link could not be opened; shown in the popup.
+    help_link_failed: bool = false,
+    /// The real pointer state, kept while it is hidden from the widgets
     /// underneath the popup.
     saved_mouse_x: i32 = 0,
     saved_mouse_y: i32 = 0,
+    saved_mouse_down: bool = false,
+    saved_mouse_pressed: bool = false,
+    saved_mouse_released: bool = false,
 
     frame: u64 = 0,
     text_cache: [192]?CachedText = @splat(null),
@@ -181,22 +202,23 @@ pub const Ui = struct {
 
     /// Feed every SDL event of the frame through this.
     pub fn handleEvent(self: *Ui, event: *const c.SDL_Event) void {
-        if (self.help != null) {
-            // A click or a key press closes the popup and does nothing else.
-            switch (event.type) {
-                c.SDL_MOUSEMOTION => {
-                    self.mouse_x = event.motion.x;
-                    self.mouse_y = event.motion.y;
-                },
-                c.SDL_MOUSEBUTTONDOWN => self.help = null,
-                c.SDL_MOUSEBUTTONUP => self.mouse_down = false,
-                c.SDL_KEYDOWN => switch (event.key.keysym.sym) {
-                    c.SDLK_ESCAPE, c.SDLK_RETURN, c.SDLK_KP_ENTER, c.SDLK_SPACE => self.help = null,
+        if (self.help) |topic| {
+            // The popup has the keyboard to itself. Mouse events are
+            // recorded as usual and used by the popup when it is drawn.
+            if (event.type == c.SDL_KEYDOWN) {
+                switch (event.key.keysym.sym) {
+                    c.SDLK_ESCAPE => self.help = null,
+                    c.SDLK_RIGHT, c.SDLK_PAGEDOWN, c.SDLK_SPACE, c.SDLK_RETURN, c.SDLK_KP_ENTER => {
+                        if (self.help_page + 1 < topic.pages.len) self.help_page += 1;
+                    },
+                    c.SDLK_LEFT, c.SDLK_PAGEUP => {
+                        if (self.help_page > 0) self.help_page -= 1;
+                    },
                     else => {},
-                },
-                else => {},
+                }
+                return;
             }
-            return;
+            if (event.type == c.SDL_TEXTINPUT) return;
         }
         switch (event.type) {
             c.SDL_MOUSEMOTION => {
@@ -503,6 +525,9 @@ pub const Ui = struct {
         self.textCentered(rect, "?", .small, if (hovered) theme.text else theme.text_disabled);
         if (hovered and self.mouse_pressed) {
             self.help = topic;
+            self.help_page = 0;
+            self.help_link_failed = false;
+            self.focus = null;
             self.focus_claimed = true;
         }
     }
@@ -530,8 +555,12 @@ pub const Ui = struct {
     pub fn beginModal(self: *Ui) void {
         self.saved_mouse_x = self.mouse_x;
         self.saved_mouse_y = self.mouse_y;
+        self.saved_mouse_down = self.mouse_down;
+        self.saved_mouse_pressed = self.mouse_pressed;
+        self.saved_mouse_released = self.mouse_released;
         self.mouse_x = -10000;
         self.mouse_y = -10000;
+        self.mouse_down = false;
         self.mouse_pressed = false;
         self.mouse_released = false;
         self.typed_len = 0;
@@ -539,49 +568,155 @@ pub const Ui = struct {
         self.tab_pressed = false;
     }
 
-    /// Call after drawing what lies underneath: draws the popup on top.
+    const help_previous_id = 990;
+    const help_next_id = 991;
+    const help_padding = 24;
+    const help_paragraph_gap = 10;
+    const help_footer_height = 44;
+
+    /// The height of everything on a page below the title.
+    fn helpPageHeight(self: *Ui, page: HelpPage, inner: i32) i32 {
+        var height: i32 = 0;
+        if (page.heading != null) height += self.textHeight(.body) + 10;
+        for (page.paragraphs) |paragraph| height += self.wrapped(paragraph, inner, 0, 0, 0, false) + help_paragraph_gap;
+        if (page.links.len > 0) {
+            height += 6 + self.textHeight(.small) + 6;
+            height += @as(i32, @intCast(page.links.len)) * (self.textHeight(.body) + 4);
+        }
+        return height;
+    }
+
+    /// Opens `url` in the user's web browser.
+    fn openLink(self: *Ui, url: []const u8) void {
+        var buffer: [512]u8 = undefined;
+        if (url.len >= buffer.len) {
+            self.help_link_failed = true;
+            return;
+        }
+        @memcpy(buffer[0..url.len], url);
+        buffer[url.len] = 0;
+        self.help_link_failed = c.SDL_OpenURL(&buffer) != 0;
+    }
+
+    /// Call after drawing what lies underneath: draws the popup on top and
+    /// handles its buttons and links.
     pub fn endModal(self: *Ui, window_width: i32, window_height: i32) void {
         self.mouse_x = self.saved_mouse_x;
         self.mouse_y = self.saved_mouse_y;
+        self.mouse_down = self.saved_mouse_down;
+        self.mouse_pressed = self.saved_mouse_pressed;
+        self.mouse_released = self.saved_mouse_released;
         const topic = self.help orelse return;
+        if (topic.pages.len == 0) {
+            self.help = null;
+            return;
+        }
+        self.help_page = @min(self.help_page, topic.pages.len - 1);
+        const page = topic.pages[self.help_page];
 
         // Dim everything else.
         _ = c.SDL_SetRenderDrawBlendMode(self.renderer, c.SDL_BLENDMODE_BLEND);
         self.fillRect(.{ .x = 0, .y = 0, .w = window_width, .h = window_height }, .{ .r = 0, .g = 0, .b = 0, .a = 150 });
         _ = c.SDL_SetRenderDrawBlendMode(self.renderer, c.SDL_BLENDMODE_NONE);
 
-        const padding = 24;
         const width = @min(700, window_width - 40);
-        const inner = width - 2 * padding;
+        const inner = width - 2 * help_padding;
         const title_height = self.textHeight(.heading) + 14;
-        const paragraph_gap = 10;
-        const footer_height = 30;
 
+        // The popup is as tall as its longest page, so that the buttons do
+        // not move when the page is turned.
         var body_height: i32 = 0;
-        for (topic.paragraphs) |paragraph| body_height += self.wrapped(paragraph, inner, 0, 0, false) + paragraph_gap;
-        const height = padding + title_height + body_height + footer_height + padding - paragraph_gap;
+        for (topic.pages) |each| body_height = @max(body_height, self.helpPageHeight(each, inner));
+        const wanted = help_padding + title_height + body_height + help_footer_height + help_padding;
+        const height = @min(wanted, window_height - 16);
 
         const panel_rect: Rect = .{
             .x = @divTrunc(window_width - width, 2),
-            .y = @max(@divTrunc(window_height - height, 2), 8),
+            .y = @divTrunc(window_height - height, 2),
             .w = width,
             .h = height,
         };
         self.panel(panel_rect, theme.panel, theme.text_dim);
 
-        const x = panel_rect.x + padding;
-        var y = panel_rect.y + padding;
-        self.text(x, y, topic.title, .heading, theme.text);
-        y += title_height;
-        for (topic.paragraphs) |paragraph| {
-            y += self.wrapped(paragraph, inner, x, y, true) + paragraph_gap;
+        // A click outside the popup closes it.
+        if (self.mouse_pressed and !panel_rect.contains(self.mouse_x, self.mouse_y)) {
+            self.help = null;
+            return;
         }
-        self.textRight(panel_rect.x + width - padding, panel_rect.y + height - padding - 14, "Click anywhere or press Esc to close", .small, theme.text_disabled);
+
+        const x = panel_rect.x + help_padding;
+        const right = panel_rect.x + width - help_padding;
+        const footer_y = panel_rect.y + height - help_padding - 30;
+        // Text that does not fit above the footer is not drawn.
+        const limit = footer_y - 8;
+        var y = panel_rect.y + help_padding;
+
+        self.text(x, y, topic.title, .heading, theme.text);
+        if (topic.pages.len > 1) {
+            var buffer: [32]u8 = undefined;
+            const position = std.fmt.bufPrint(&buffer, "Page {d} of {d}", .{ self.help_page + 1, topic.pages.len }) catch "";
+            self.textRight(right, y + 8, position, .small, theme.text_dim);
+        }
+        y += title_height;
+
+        if (page.heading) |heading| {
+            self.text(x, y, heading, .body, theme.accent_hover);
+            y += self.textHeight(.body) + 10;
+        }
+        for (page.paragraphs) |paragraph| {
+            y += self.wrapped(paragraph, inner, x, y, limit, true) + help_paragraph_gap;
+        }
+
+        // Links open in the web browser.
+        var hovered_url: ?[]const u8 = null;
+        if (page.links.len > 0) {
+            y += 6;
+            if (y + self.textHeight(.small) <= limit) self.text(x, y, "Further reading", .small, theme.text_dim);
+            y += self.textHeight(.small) + 6;
+            const line_height = self.textHeight(.body) + 4;
+            for (page.links) |link| {
+                if (y + line_height <= limit) {
+                    const link_width = self.measure(link.label, .body);
+                    const link_rect: Rect = .{ .x = x, .y = y, .w = link_width, .h = line_height - 2 };
+                    const hovered = link_rect.contains(self.mouse_x, self.mouse_y);
+                    self.text(x, y, link.label, .body, if (hovered) theme.text else theme.accent_hover);
+                    if (hovered) {
+                        self.line(x, y + line_height - 4, x + link_width, y + line_height - 4, theme.text);
+                        hovered_url = link.url;
+                        if (self.mouse_pressed) self.openLink(link.url);
+                    }
+                }
+                y += line_height;
+            }
+        }
+
+        // Footer: page buttons on the left, a hint or the link's address on the right.
+        if (topic.pages.len > 1) {
+            if (self.button(help_previous_id, .{ .x = x, .y = footer_y, .w = 100, .h = 30 }, "Previous", .secondary, self.help_page > 0)) {
+                self.help_page -= 1;
+            }
+            const has_next = self.help_page + 1 < topic.pages.len;
+            if (self.button(help_next_id, .{ .x = x + 108, .y = footer_y, .w = 100, .h = 30 }, "Next", .secondary, has_next)) {
+                self.help_page += 1;
+            }
+        }
+        const hint_y = footer_y + 8;
+        if (wanted > height) {
+            // For whoever edits the help text: this page needs splitting.
+            self.textRight(right, hint_y, "This page is too long and is cut off", .small, theme.warning);
+        } else if (self.help_link_failed) {
+            self.textRight(right, hint_y, "Could not open the web browser", .small, theme.warning);
+        } else if (hovered_url) |url| {
+            self.textRight(right, hint_y, url, .small, theme.text_dim);
+        } else {
+            self.textRight(right, hint_y, "Esc or a click outside closes this", .small, theme.text_disabled);
+        }
     }
 
     /// Lays out `paragraph` in lines of at most `max_width` pixels, drawing
-    /// them at (x, y) if `draw_it` is set. Returns the height used.
-    fn wrapped(self: *Ui, paragraph: []const u8, max_width: i32, x: i32, y: i32, draw_it: bool) i32 {
+    /// them at (x, y) if `draw_it` is set. Lines that would end below
+    /// `limit` are not drawn. Returns the height used.
+    fn wrapped(self: *Ui, paragraph: []const u8, max_width: i32, x: i32, y: i32, limit: i32, draw_it: bool) i32 {
         const size: FontSize = .body;
         const line_height = self.textHeight(size) + 3;
         var row: [256]u8 = undefined;
@@ -602,7 +737,7 @@ pub const Ui = struct {
 
             if (start > 0 and self.measure(row[0..line_len], size) > max_width) {
                 // It does not fit: finish the row without it and start a new one.
-                if (draw_it) self.text(x, y + height, row[0..start], size, theme.text);
+                if (draw_it and y + height + line_height <= limit) self.text(x, y + height, row[0..start], size, theme.text);
                 height += line_height;
                 const m = @min(word.len, row.len);
                 @memcpy(row[0..m], word[0..m]);
@@ -610,7 +745,7 @@ pub const Ui = struct {
             }
         }
         if (line_len > 0) {
-            if (draw_it) self.text(x, y + height, row[0..line_len], size, theme.text);
+            if (draw_it and y + height + line_height <= limit) self.text(x, y + height, row[0..line_len], size, theme.text);
             height += line_height;
         }
         return height;
