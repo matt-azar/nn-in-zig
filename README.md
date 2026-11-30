@@ -129,7 +129,7 @@ A network with two inputs (the x and y of a point) learns to tell two classes of
 -   Choose the hidden layers (sizes only: the input here is not an image) and the activation, then press **Start** (or `Space`). **Speed** sets how many passes over the points are trained per frame.
 -   **Step** trains for exactly one pass over the points (one epoch) per click, for watching the boundary change a step at a time.
 -   **Reset** starts over with new random weights.
--   **Landscape** switches the right side from the decision boundary to the loss landscape: the loss as a function of the weights, on a flat slice through the space of all weights. The slice is chosen to pass through the weights training started from and the weights now, and the line is the path training took between them, seen from above. Dark is low loss; the picture is recomputed as training moves on.
+-   **Surface** switches the right side from the decision boundary to the loss surface: the loss as a function of the weights, on a flat slice through the space of all weights, drawn as a contour map (low loss in blue and green, high loss in brown and pale). The slice is chosen to pass through the weights training started from and the weights now. The white line is the path training took between them, seen from above, and the arrow is the next training step: its direction, and how far it will go. The map is recomputed as training moves on.
 
 Things to try: XOR with no hidden layers (a straight line cannot separate it), or the spiral with Tanh instead of ReLU (much slower to learn).
 
@@ -161,7 +161,7 @@ The source is split into a library and an application. The library parts have no
     -   `trainer.zig`: MNIST training, testing and model loading on a background thread.
     -   `autoencoder.zig`: building autoencoders and running their two halves.
     -   `classifier_2d.zig`: training on the point sets of the 2D Classifier tab.
-    -   `landscape.zig`: the loss landscape of a 2D classifier network.
+    -   `loss_surface.zig`: the loss surface of a 2D classifier network.
     -   `drawing.zig`: the digit being drawn, shared by the tabs that show it.
     -   `canvas.zig`, `preprocess.zig`: the drawing canvas and the centering of drawn digits.
     -   `ui.zig`: a small widget layer (buttons, text fields, tabs) on top of SDL2.
