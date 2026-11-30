@@ -160,7 +160,7 @@ pub const activation: HelpTopic = .{
     },
 };
 
-pub const playground_layers: HelpTopic = .{
+pub const classifier_2d_layers: HelpTopic = .{
     .title = "Hidden layers",
     .pages = &.{
         .{
@@ -278,7 +278,7 @@ pub const layers: HelpTopic = .{
     },
 };
 
-pub const imagine: HelpTopic = .{
+pub const ideal_digits: HelpTopic = .{
     .title = "Ideal digits",
     .pages = &.{
         .{
@@ -363,7 +363,7 @@ pub const code_space: HelpTopic = .{
     },
 };
 
-pub const playground: HelpTopic = .{
+pub const classifier_2d: HelpTopic = .{
     .title = "2D classifier",
     .pages = &.{
         .{

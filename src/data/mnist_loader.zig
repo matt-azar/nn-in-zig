@@ -72,18 +72,6 @@ pub fn loadLabels(allocator: std.mem.Allocator, io: Io, file_name: []const u8) !
     return labels;
 }
 
-/// Prints an image to stderr as ASCII art.
-pub fn displayImage(image: *const [image_size]u8) void {
-    for (0..image_rows) |i| {
-        for (0..image_cols) |j| {
-            const pixel = image[i * image_cols + j];
-            const char: u8 = if (pixel >= 192) '#' else if (pixel >= 128) '*' else if (pixel > 64) '.' else ' ';
-            std.debug.print("{c}", .{char});
-        }
-        std.debug.print("\n", .{});
-    }
-}
-
 //  .     .   .      o       .          .       *  . .     .
 //    .  *  |     .    .==============  .     .   .     * .    .
 //        --o--         | unit tests |     *    |      ..    .
