@@ -105,6 +105,7 @@ A network with two inputs (the x and y of a point) learns to tell two classes of
 
 -   Pick a dataset: **Spiral**, **Circles** or **XOR**.
 -   Choose the hidden layers (sizes only: the input here is not an image) and the activation, then press **Start** (or `Space`). **Speed** sets how many passes over the points are trained per frame.
+-   **Step** trains for exactly one pass over the points (one epoch) per click, for watching the boundary change a step at a time.
 -   **Reset** starts over with new random weights.
 -   **Landscape** switches the right side from the decision boundary to the loss landscape: the loss as a function of the weights, on a flat slice through the space of all weights. The slice is chosen to pass through the weights training started from and the weights now, and the line is the path training took between them, seen from above. Dark is low loss; the picture is recomputed as training moves on.
 

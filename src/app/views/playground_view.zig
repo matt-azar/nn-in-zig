@@ -36,8 +36,9 @@ const field_x = left_x + 150;
 const hidden_field_rect: Rect = .{ .x = field_x, .y = 176, .w = 250, .h = 34 };
 const activation_rect: Rect = .{ .x = field_x, .y = 220, .w = 160, .h = 34 };
 const rate_field_rect: Rect = .{ .x = field_x, .y = 264, .w = 160, .h = 34 };
-const start_button_rect: Rect = .{ .x = left_x, .y = 362, .w = 194, .h = 42 };
-const reset_button_rect: Rect = .{ .x = left_x + 206, .y = 362, .w = 194, .h = 42 };
+const start_button_rect: Rect = .{ .x = left_x, .y = 362, .w = 128, .h = 42 };
+const step_button_rect: Rect = .{ .x = left_x + 136, .y = 362, .w = 128, .h = 42 };
+const reset_button_rect: Rect = .{ .x = left_x + 272, .y = 362, .w = 128, .h = 42 };
 const plot_rect: Rect = .{ .x = right_x, .y = 112, .w = 400, .h = 400 };
 
 fn optionRect(index: usize, y: i32) Rect {
@@ -45,7 +46,7 @@ fn optionRect(index: usize, y: i32) Rect {
 }
 
 /// Widget identifiers; kept apart from those of the other tabs.
-const Id = enum(u32) { shape_first = 40, hidden = 50, activation, rate, speed_first = 55, start = 60, reset, show_boundary, show_landscape };
+const Id = enum(u32) { shape_first = 40, hidden = 50, activation, rate, speed_first = 55, start = 60, reset, show_boundary, show_landscape, step };
 
 /// What the right-hand card shows.
 const Plot = enum { boundary, landscape };
@@ -182,18 +183,30 @@ pub const PlaygroundView = struct {
         return session.net.matchesSpecs(hidden);
     }
 
-    fn start(self: *PlaygroundView, ui: *Ui) void {
+    /// Checks the settings before training. Returns false, with a message,
+    /// if they are invalid.
+    fn prepare(self: *PlaygroundView, ui: *Ui) bool {
         const rate = std.fmt.parseFloat(f32, self.rate_field.slice()) catch 0.0;
         if (!(rate > 0.0 and rate <= 1.0)) {
             self.setMessage(.warning, "Learning rate must be greater than 0 and at most 1.", .{});
-            return;
+            return false;
         }
         self.learning_rate = rate;
         // Changed layer settings take effect by starting over.
-        if (!self.sessionMatchesSettings() and !self.rebuild()) return;
+        if (!self.sessionMatchesSettings() and !self.rebuild()) return false;
         self.message_len = 0;
-        self.running = true;
         ui.focus = null;
+        return true;
+    }
+
+    fn start(self: *PlaygroundView, ui: *Ui) void {
+        if (self.prepare(ui)) self.running = true;
+    }
+
+    /// Trains for exactly one epoch: one pass over the points.
+    fn step(self: *PlaygroundView, ui: *Ui) void {
+        if (self.running or !self.prepare(ui)) return;
+        self.train(1);
     }
 
     pub fn toggleRunning(self: *PlaygroundView, ui: *Ui) void {
@@ -212,13 +225,19 @@ pub const PlaygroundView = struct {
     /// Called every frame, whether or not the tab is visible.
     pub fn update(self: *PlaygroundView) void {
         if (!self.running) return;
-        const session = &(self.session orelse return);
 
         // The learning rate can be changed while training.
         const rate = std.fmt.parseFloat(f32, self.rate_field.slice()) catch 0.0;
         if (rate > 0.0 and rate <= 1.0) self.learning_rate = rate;
 
-        for (0..speeds[self.speed]) |_| session.trainEpoch(self.learning_rate);
+        self.train(speeds[self.speed]);
+    }
+
+    /// Trains for `epochs` passes over the points and brings everything
+    /// shown up to date.
+    fn train(self: *PlaygroundView, epochs: u32) void {
+        const session = &(self.session orelse return);
+        for (0..epochs) |_| session.trainEpoch(self.learning_rate);
         session.evaluate();
         self.boundary_dirty = true;
         if (self.landscape) |*landscape| landscape.record(&session.net);
@@ -296,6 +315,8 @@ pub const PlaygroundView = struct {
 
         const start_label = if (self.running) "Pause" else if (self.session != null and self.session.?.epoch > 0) "Continue" else "Start";
         if (ui.button(id(.start), start_button_rect, start_label, .primary, true)) self.toggleRunning(ui);
+        // One epoch per click, for watching training a step at a time.
+        if (ui.button(id(.step), step_button_rect, "Step", .secondary, !self.running)) self.step(ui);
         if (ui.button(id(.reset), reset_button_rect, "Reset", .secondary, true)) {
             self.running = false;
             _ = self.rebuild();
@@ -321,7 +342,7 @@ pub const PlaygroundView = struct {
             ui.text(left_x, 500, writer.buffered(), .small, theme.text_dim);
         }
 
-        ui.text(left_x, 548, "Space starts and pauses.", .small, theme.text_disabled);
+        ui.text(left_x, 548, "Space starts and pauses. Step trains for one epoch.", .small, theme.text_disabled);
         ui.text(left_x, 568, "Reset starts over with new random weights.", .small, theme.text_disabled);
         ui.text(left_x, 588, "Choosing a dataset generates new points.", .small, theme.text_disabled);
 

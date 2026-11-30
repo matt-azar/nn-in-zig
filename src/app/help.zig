@@ -136,7 +136,7 @@ pub const playground: HelpTopic = .{
         "A classification problem small enough to watch. Each point has two input values, its x and y position, and belongs to one of two classes. The network outputs the probability of each class.",
         "Dataset: Spiral, Circles and XOR are standard test problems. None of them can be separated by a straight line.",
         "Activation: the function applied to each neuron's output. ReLU learns these problems quickly. Tanh is much slower on the spiral with this plain form of gradient descent.",
-        "Learning rate: the step size of gradient descent. Speed: the number of epochs trained per frame. An epoch is one pass over the 400 points.",
+        "Learning rate: the step size of gradient descent. An epoch is one pass over the 400 points. Start trains continuously, at the number of epochs per frame set by Speed. Step trains for exactly one epoch per click, so each change can be examined.",
         "Loss: the average cross-entropy over the points. Accuracy: the share of points classified correctly. Both are measured on the points being trained on, so they show how well the network fits these points, not how it would do on new ones.",
         "Reset replaces the weights with new random values. Different starting weights can give a different result.",
     },
