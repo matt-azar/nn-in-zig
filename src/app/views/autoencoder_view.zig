@@ -11,6 +11,7 @@ const autoencoder = @import("../autoencoder.zig");
 const trainer_mod = @import("../trainer.zig");
 const Trainer = trainer_mod.Trainer;
 const loss_chart = @import("loss_chart.zig");
+const help = @import("../help.zig");
 const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
@@ -441,7 +442,7 @@ pub const AutoencoderView = struct {
         var buffer: [96]u8 = undefined;
 
         ui.panel(left_card, theme.panel, theme.border);
-        ui.text(left_x, 70, "Autoencoder", .heading, theme.text);
+        ui.headingWithHelp(left_x, 70, "Autoencoder", &help.autoencoder);
         const description = if (self.net != null) self.description[0..self.description_len] else "No autoencoder yet";
         ui.text(left_x, 104, description, .small, theme.text_dim);
 
@@ -485,7 +486,7 @@ pub const AutoencoderView = struct {
             if (ui.button(id(.load), load_button_rect, "Load saved", .secondary, true)) self.startLoading();
         }
 
-        ui.text(left_x, 416, "Training loss per pixel", .small, theme.text_dim);
+        ui.labelWithHelp(left_x, 416, "Training loss per pixel", .small, theme.text_dim, &help.loss);
         loss_chart.draw(ui, chart_rect, self.trainer);
 
         ui.text(left_x, 564, "Test loss per pixel", .small, theme.text_dim);
@@ -508,7 +509,7 @@ pub const AutoencoderView = struct {
         var buffer: [64]u8 = undefined;
 
         ui.panel(right_card, theme.panel, theme.border);
-        ui.text(right_x, 70, "Code space", .heading, theme.text);
+        ui.headingWithHelp(right_x, 70, "Code space", &help.code_space);
 
         // The map.
         ui.panel(map_rect, theme.field, theme.border);

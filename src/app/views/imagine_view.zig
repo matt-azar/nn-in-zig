@@ -10,6 +10,7 @@ const c = @import("sdl");
 const nn = @import("nn");
 const Network = nn.Network;
 const ModelSession = @import("../model_session.zig").ModelSession;
+const help = @import("../help.zig");
 const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
@@ -186,7 +187,7 @@ pub const ImagineView = struct {
         const have_model = if (self.session.net) |*net| usable(net) else false;
 
         ui.panel(left_card, theme.panel, theme.border);
-        ui.text(left_x, 70, "Imagine", .heading, theme.text);
+        ui.headingWithHelp(left_x, 70, "Imagine", &help.imagine);
         ui.text(left_x, 104, "What does each digit look like to the model?", .small, theme.text_dim);
 
         const explanation = [_][]const u8{

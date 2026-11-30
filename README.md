@@ -46,6 +46,8 @@ The script puts the libraries in a `deps` folder in the project root (ignored by
 
 `Esc` closes the program (or, while a field is being edited, stops editing).
 
+Each section has a small `?` next to its heading. Clicking it opens an explanation of what that section shows and the terms it uses, written for readers new to machine learning. Click anywhere or press `Esc` to close it.
+
 ### Digits
 
 **Model** (left)
@@ -140,5 +142,6 @@ The source is split into a library and an application. The library parts have no
     -   `drawing.zig`: the digit being drawn, shared by the tabs that show it.
     -   `canvas.zig`, `preprocess.zig`: the drawing canvas and the centering of drawn digits.
     -   `ui.zig`: a small widget layer (buttons, text fields, tabs) on top of SDL2.
+    -   `help.zig`: the text of the help popups.
     -   `views/`: one file per tab.
     -   `sdl.h`: the SDL2 headers that the build translates to Zig.

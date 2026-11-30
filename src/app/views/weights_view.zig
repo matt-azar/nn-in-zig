@@ -8,6 +8,7 @@ const c = @import("sdl");
 const nn = @import("nn");
 const Network = nn.Network;
 const ModelSession = @import("../model_session.zig").ModelSession;
+const help = @import("../help.zig");
 const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
@@ -197,7 +198,7 @@ pub const WeightsView = struct {
         var buffer: [128]u8 = undefined;
 
         ui.panel(card, theme.panel, theme.border);
-        ui.text(40, 70, "First-layer weights", .heading, theme.text);
+        ui.headingWithHelp(40, 70, "First-layer weights", &help.weights);
         const explanation = if (self.convolutional)
             "Each tile is one filter of the first convolution layer: the small pattern it looks for across the image."
         else
