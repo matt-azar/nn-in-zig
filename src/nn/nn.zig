@@ -327,6 +327,31 @@ pub fn NetworkOf(comptime Float: type) type {
             return count;
         }
 
+        /// Copies every weight and bias into `out`, layer by layer (weights,
+        /// then biases). `out` must hold `parameterCount()` values.
+        pub fn getParameters(self: *const Self, out: []Float) void {
+            std.debug.assert(out.len == self.parameterCount());
+            var offset: usize = 0;
+            for (self.layers) |layer| {
+                @memcpy(out[offset..][0..layer.weights.len], layer.weights);
+                offset += layer.weights.len;
+                @memcpy(out[offset..][0..layer.biases.len], layer.biases);
+                offset += layer.biases.len;
+            }
+        }
+
+        /// Sets every weight and bias from `values`, in the order of `getParameters`.
+        pub fn setParameters(self: *Self, values: []const Float) void {
+            std.debug.assert(values.len == self.parameterCount());
+            var offset: usize = 0;
+            for (self.layers) |layer| {
+                @memcpy(layer.weights, values[offset..][0..layer.weights.len]);
+                offset += layer.weights.len;
+                @memcpy(layer.biases, values[offset..][0..layer.biases.len]);
+                offset += layer.biases.len;
+            }
+        }
+
         pub fn sameArchitecture(self: *const Self, other: *const Self) bool {
             if (!self.input_shape.eql(other.input_shape) or self.layers.len != other.layers.len) return false;
             if (self.output_kind != other.output_kind) return false;
@@ -616,16 +641,40 @@ pub fn NetworkOf(comptime Float: type) type {
                 const next = &self.layers[index];
                 const layer = &self.layers[index - 1];
                 @memset(layer.delta, 0);
-                switch (next.kind) {
-                    .dense => for (next.delta, 0..) |next_delta, i| axpy(layer.delta, next_delta, next.row(i)),
-                    .conv => backwardConv(next, layer.delta),
-                    // Only the input that was the maximum affects the output.
-                    .max_pool => for (next.delta, next.pool_index) |next_delta, source| {
-                        layer.delta[source] += next_delta;
-                    },
-                }
+                propagateBack(next, layer.delta);
                 for (layer.delta, layer.derivative) |*delta, derivative| delta.* *= derivative;
             }
+        }
+
+        /// Adds, to `input_delta`, the derivative of the loss with respect to
+        /// each input of `layer`, given the deltas of the layer itself.
+        fn propagateBack(layer: *const Layer, input_delta: []Float) void {
+            switch (layer.kind) {
+                .dense => for (layer.delta, 0..) |delta, i| axpy(input_delta, delta, layer.row(i)),
+                .conv => backwardConv(layer, input_delta),
+                // Only the input that was the maximum affects the output.
+                .max_pool => for (layer.delta, layer.pool_index) |delta, source| {
+                    input_delta[source] += delta;
+                },
+            }
+        }
+
+        /// Like `computeGradients`, starting from a given derivative of some
+        /// quantity with respect to the weighted input of each output neuron.
+        /// For example, a delta of 1 for one output and 0 for the others
+        /// yields the gradients of that output's weighted input (its "logit").
+        pub fn computeGradientsFromDelta(self: *Self, output_delta: []const Float) void {
+            @memcpy(self.layers[self.layers.len - 1].delta, output_delta);
+            self.backpropagateDeltas();
+        }
+
+        /// Writes the derivative with respect to each input value into `out`:
+        /// how the loss (or whatever the last `computeGradients...` call
+        /// differentiated) changes when that input changes.
+        pub fn inputGradient(self: *const Self, out: []Float) void {
+            std.debug.assert(out.len == self.input_size);
+            @memset(out, 0);
+            propagateBack(&self.layers[0], out);
         }
 
         /// Adds the derivative of the loss with respect to each input of a
@@ -1236,6 +1285,98 @@ test "running part of a network matches running all of it" {
     try testing.expectEqualSlices(f32, &code, net.layers[1].activations);
     net.forwardRange(2, 4, &code, 0.0, .Inference);
     try testing.expectEqualSlices(f32, &whole, net.output());
+}
+
+/// Compares the gradient with respect to the input, and the gradient of one
+/// output's logit, with numerical estimates.
+fn checkInputGradients(input_shape: Shape, hidden: []const LayerSpec, seed: u64) !void {
+    const Net = NetworkOf(f64);
+    const output_size = 4;
+    var net = try Net.initShaped(testing.allocator, input_shape, hidden, output_size, seed);
+    defer net.deinit();
+    net.initializeParameters();
+
+    var prng = std.Random.DefaultPrng.init(seed +% 200);
+    const random = prng.random();
+    const n = input_shape.size();
+    const input = try testing.allocator.alloc(f64, n);
+    defer testing.allocator.free(input);
+    const gradient = try testing.allocator.alloc(f64, n);
+    defer testing.allocator.free(gradient);
+    const logit_gradient = try testing.allocator.alloc(f64, n);
+    defer testing.allocator.free(logit_gradient);
+    for (input) |*x| x.* = random.float(f64) * 2.0 - 1.0;
+    const label = random.uintLessThan(usize, output_size);
+
+    // Gradient of the loss.
+    net.forward(input, 0.0, .Training);
+    net.computeGradients(label);
+    net.inputGradient(gradient);
+
+    // Gradient of the difference between two logits, which (unlike a single
+    // logit) can be read off the output probabilities: log(p_a / p_b).
+    const other = (label + 1) % output_size;
+    var delta: [output_size]f64 = @splat(0);
+    delta[label] = 1.0;
+    delta[other] = -1.0;
+    net.computeGradientsFromDelta(&delta);
+    net.inputGradient(logit_gradient);
+
+    const step = 1e-6;
+    for (input, gradient, logit_gradient) |*x, analytic, analytic_logit| {
+        const original = x.*;
+        x.* = original + step;
+        net.forward(input, 0.0, .Inference);
+        const loss_plus = net.cost(label);
+        const logits_plus = @log(net.output()[label] / net.output()[other]);
+        x.* = original - step;
+        net.forward(input, 0.0, .Inference);
+        const loss_minus = net.cost(label);
+        const logits_minus = @log(net.output()[label] / net.output()[other]);
+        x.* = original;
+
+        const numeric = (loss_plus - loss_minus) / (2.0 * step);
+        try testing.expectApproxEqAbs(numeric, analytic, 1e-6 + 1e-5 * @abs(numeric));
+        const numeric_logit = (logits_plus - logits_minus) / (2.0 * step);
+        try testing.expectApproxEqAbs(numeric_logit, analytic_logit, 1e-6 + 1e-5 * @abs(numeric_logit));
+    }
+}
+
+test "gradient check: with respect to the input" {
+    const image: Shape = .{ .channels = 2, .height = 7, .width = 6 };
+    for ([_]Activation{ .relu, .tanh }) |activation| {
+        try checkInputGradients(Shape.flat(6), &.{ .{ .size = 7, .activation = activation }, .{ .size = 5, .activation = activation } }, 51);
+        try checkInputGradients(Shape.flat(6), &.{}, 52);
+        try checkInputGradients(image, &.{
+            .{ .kind = .conv, .size = 3, .kernel = 2, .activation = activation },
+            .{ .kind = .max_pool, .size = 2 },
+            .{ .size = 6, .activation = activation },
+        }, 53);
+        try checkInputGradients(image, &.{ .{ .kind = .max_pool, .size = 2 }, .{ .size = 6, .activation = activation } }, 54);
+    }
+}
+
+test "parameters can be read and written as one list" {
+    const hidden = [_]LayerSpec{ .{ .size = 5, .activation = .tanh }, .{ .size = 3 } };
+    var net = try Network.init(testing.allocator, 4, &hidden, 2, 7);
+    defer net.deinit();
+    net.initializeParameters();
+    var other = try Network.init(testing.allocator, 4, &hidden, 2, 8);
+    defer other.deinit();
+    other.initializeParameters();
+
+    const count = net.parameterCount();
+    const values = try testing.allocator.alloc(f32, count);
+    defer testing.allocator.free(values);
+    net.getParameters(values);
+    try testing.expectEqual(net.layers[0].weights[0], values[0]);
+    try testing.expectEqual(net.layers[2].biases[1], values[count - 1]);
+
+    other.setParameters(values);
+    for (net.layers, other.layers) |a, b| {
+        try testing.expectEqualSlices(f32, a.weights, b.weights);
+        try testing.expectEqualSlices(f32, a.biases, b.biases);
+    }
 }
 
 test "a gradient step reduces the loss" {

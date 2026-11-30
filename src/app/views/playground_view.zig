@@ -5,6 +5,8 @@ const c = @import("sdl");
 const nn = @import("nn");
 const playground = @import("../playground.zig");
 const Session = playground.Session;
+const landscape_mod = @import("../landscape.zig");
+const Landscape = landscape_mod.Landscape;
 const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
@@ -42,7 +44,12 @@ fn optionRect(index: usize, y: i32) Rect {
 }
 
 /// Widget identifiers; kept apart from those of the other tabs.
-const Id = enum(u32) { shape_first = 40, hidden = 50, activation, rate, speed_first = 55, start = 60, reset };
+const Id = enum(u32) { shape_first = 40, hidden = 50, activation, rate, speed_first = 55, start = 60, reset, show_boundary, show_landscape };
+
+/// What the right-hand card shows.
+const Plot = enum { boundary, landscape };
+/// Rows of the loss landscape computed per frame.
+const landscape_rows_per_frame = 3;
 
 fn id(widget: Id) u32 {
     return @backingInt(widget);
@@ -56,6 +63,12 @@ pub const PlaygroundView = struct {
     /// The network's prediction over the plane.
     boundary_texture: *c.SDL_Texture,
     boundary_dirty: bool = true,
+
+    plot: Plot = .boundary,
+    /// The loss around the current weights; null if it could not be set up.
+    landscape: ?Landscape = null,
+    landscape_texture: *c.SDL_Texture,
+    landscape_range: struct { min: f32, max: f32 } = .{ .min = 0, .max = 1 },
 
     shape: playground.Shape = .spiral,
     hidden_field: ui_mod.TextField = .init(default_hidden),
@@ -81,14 +94,25 @@ pub const PlaygroundView = struct {
             grid,
             grid,
         ) orelse return error.SdlFailed;
+        errdefer c.SDL_DestroyTexture(texture);
         // Smooth the coarse grid when it is stretched over the plot.
         _ = c.SDL_SetTextureScaleMode(texture, c.SDL_ScaleModeLinear);
+
+        const landscape_texture = c.SDL_CreateTexture(
+            renderer,
+            c.SDL_PIXELFORMAT_ARGB8888,
+            c.SDL_TEXTUREACCESS_STREAMING,
+            landscape_mod.resolution,
+            landscape_mod.resolution,
+        ) orelse return error.SdlFailed;
+        _ = c.SDL_SetTextureScaleMode(landscape_texture, c.SDL_ScaleModeLinear);
 
         var prng = std.Random.DefaultPrng.init(seed);
         var view: PlaygroundView = .{
             .allocator = allocator,
             .renderer = renderer,
             .boundary_texture = texture,
+            .landscape_texture = landscape_texture,
             .points_seed = prng.random().int(u64),
             .seed_prng = prng,
         };
@@ -97,7 +121,9 @@ pub const PlaygroundView = struct {
     }
 
     pub fn deinit(self: *PlaygroundView) void {
+        if (self.landscape) |*landscape| landscape.deinit();
         if (self.session) |*session| session.deinit();
+        c.SDL_DestroyTexture(self.landscape_texture);
         c.SDL_DestroyTexture(self.boundary_texture);
     }
 
@@ -139,6 +165,10 @@ pub const PlaygroundView = struct {
         if (self.session) |*old| old.deinit();
         self.session = session;
         self.boundary_dirty = true;
+
+        // The loss landscape starts over from the new weights.
+        if (self.landscape) |*old| old.deinit();
+        self.landscape = Landscape.init(self.allocator, &self.session.?.net, self.seed_prng.random().int(u64)) catch null;
         self.message_len = 0;
         return true;
     }
@@ -190,6 +220,7 @@ pub const PlaygroundView = struct {
         for (0..speeds[self.speed]) |_| session.trainEpoch(self.learning_rate);
         session.evaluate();
         self.boundary_dirty = true;
+        if (self.landscape) |*landscape| landscape.record(&session.net);
 
         if (!std.math.isFinite(session.loss)) {
             self.running = false;
@@ -303,8 +334,20 @@ pub const PlaygroundView = struct {
 
     fn drawPlotCard(self: *PlaygroundView, ui: *Ui) void {
         ui.panel(right_card, theme.panel, theme.border);
-        ui.text(right_x, 70, "Decision boundary", .heading, theme.text);
+        ui.text(right_x, 70, if (self.plot == .boundary) "Decision boundary" else "Loss landscape", .heading, theme.text);
+        if (ui.toggle(id(.show_boundary), .{ .x = right_x + 204, .y = 68, .w = 96, .h = 30 }, "Boundary", self.plot == .boundary, true)) {
+            self.plot = .boundary;
+        }
+        if (ui.toggle(id(.show_landscape), .{ .x = right_x + 304, .y = 68, .w = 96, .h = 30 }, "Landscape", self.plot == .landscape, true)) {
+            self.plot = .landscape;
+        }
+        switch (self.plot) {
+            .boundary => self.drawBoundary(ui),
+            .landscape => self.drawLandscape(ui),
+        }
+    }
 
+    fn drawBoundary(self: *PlaygroundView, ui: *Ui) void {
         if (self.boundary_dirty) {
             self.boundary_dirty = false;
             self.renderBoundary();
@@ -331,5 +374,98 @@ pub const PlaygroundView = struct {
         ui.text(right_x + 102, 532, "class B", .small, theme.text_dim);
         ui.text(right_x, 560, "The background is the class the network predicts at each", .small, theme.text_disabled);
         ui.text(right_x, 580, "position, brighter where it is more confident.", .small, theme.text_disabled);
+    }
+
+    /// From dark blue (low loss) through teal and orange to pale yellow (high).
+    fn landscapeColor(t: f32) Color {
+        const stops = [_]Color{ Color.rgb(0x0d143c), Color.rgb(0x266e8c), Color.rgb(0xf0aa3c), Color.rgb(0xfaf0aa) };
+        const scaled = std.math.clamp(t, 0.0, 1.0) * @as(f32, stops.len - 1);
+        const index: usize = @min(@as(usize, @intFromFloat(scaled)), stops.len - 2);
+        const blend = scaled - @as(f32, @floatFromInt(index));
+        const a = stops[index];
+        const b = stops[index + 1];
+        return .{
+            .r = @intFromFloat(@as(f32, @floatFromInt(a.r)) + (@as(f32, @floatFromInt(b.r)) - @as(f32, @floatFromInt(a.r))) * blend),
+            .g = @intFromFloat(@as(f32, @floatFromInt(a.g)) + (@as(f32, @floatFromInt(b.g)) - @as(f32, @floatFromInt(a.g))) * blend),
+            .b = @intFromFloat(@as(f32, @floatFromInt(a.b)) + (@as(f32, @floatFromInt(b.b)) - @as(f32, @floatFromInt(a.b))) * blend),
+        };
+    }
+
+    /// Position on the plot of a point of the landscape, kept inside the plot.
+    fn landscapePixel(point: [2]f32) [2]i32 {
+        const u = (point[0] - landscape_mod.u_min) / (landscape_mod.u_max - landscape_mod.u_min);
+        const v = (landscape_mod.v_max - point[1]) / (landscape_mod.v_max - landscape_mod.v_min);
+        return .{
+            plot_rect.x + @as(i32, @intFromFloat(std.math.clamp(u, 0.0, 1.0) * @as(f32, @floatFromInt(plot_rect.w - 1)))),
+            plot_rect.y + @as(i32, @intFromFloat(std.math.clamp(v, 0.0, 1.0) * @as(f32, @floatFromInt(plot_rect.h - 1)))),
+        };
+    }
+
+    fn drawLandscape(self: *PlaygroundView, ui: *Ui) void {
+        var buffer: [64]u8 = undefined;
+        ui.panel(plot_rect.inset(-1), theme.field, theme.border);
+
+        const session = &(self.session orelse return);
+        const landscape = &(self.landscape orelse {
+            ui.textCentered(plot_rect, "Not available for this network", .small, theme.text_disabled);
+            return;
+        });
+
+        // Compute a little more of the picture every frame.
+        if (landscape.advance(&session.net, &session.points, landscape_rows_per_frame)) {
+            const bounds = landscape.range();
+            self.landscape_range = .{ .min = bounds.min, .max = bounds.max };
+            // Losses span orders of magnitude, so color by their logarithm.
+            const low = @log(@max(bounds.min, 1e-6));
+            const high = @max(@log(@max(bounds.max, 1e-6)), low + 1e-3);
+            var pixels: [landscape_mod.resolution * landscape_mod.resolution]u32 = undefined;
+            for (landscape.values, &pixels) |value, *pixel| {
+                const color = landscapeColor((@log(@max(value, 1e-6)) - low) / (high - low));
+                pixel.* = 0xFF000000 | (@as(u32, color.r) << 16) | (@as(u32, color.g) << 8) | color.b;
+            }
+            _ = c.SDL_UpdateTexture(self.landscape_texture, null, &pixels, landscape_mod.resolution * @sizeOf(u32));
+        }
+        if (!landscape.have_values) {
+            ui.textCentered(plot_rect, "Computing...", .small, theme.text_disabled);
+            return;
+        }
+
+        var dst: c.SDL_Rect = .{ .x = plot_rect.x, .y = plot_rect.y, .w = plot_rect.w, .h = plot_rect.h };
+        _ = c.SDL_RenderCopy(self.renderer, self.landscape_texture, null, &dst);
+
+        // The path training took, projected onto the picture.
+        var previous: ?[2]i32 = null;
+        for (0..landscape.history_len) |i| {
+            const pixel = landscapePixel(landscape.pathPoint(i));
+            if (previous) |from| {
+                ui.line(from[0], from[1], pixel[0], pixel[1], theme.text);
+                ui.line(from[0], from[1] + 1, pixel[0], pixel[1] + 1, theme.text);
+            }
+            previous = pixel;
+        }
+
+        // Where training started, and where the weights are now.
+        const origin = landscapePixel(landscape.startPoint());
+        const now = landscapePixel(.{ 0, 0 });
+        ui.fillRect(.{ .x = origin[0] - 5, .y = origin[1] - 5, .w = 11, .h = 11 }, theme.background);
+        ui.strokeRect(.{ .x = origin[0] - 5, .y = origin[1] - 5, .w = 11, .h = 11 }, theme.text);
+        ui.fillRect(.{ .x = now[0] - 5, .y = now[1] - 5, .w = 11, .h = 11 }, theme.text);
+        ui.strokeRect(.{ .x = now[0] - 6, .y = now[1] - 6, .w = 13, .h = 13 }, theme.background);
+        if (session.epoch > 0) ui.text(origin[0] - 14, origin[1] + 10, "start", .small, theme.text);
+        ui.text(now[0] - 10, now[1] + 10, "now", .small, theme.text);
+
+        // Color scale.
+        const ramp: Rect = .{ .x = right_x + 70, .y = 534, .w = 200, .h = 12 };
+        var x: i32 = 0;
+        while (x < ramp.w) : (x += 4) {
+            const t = @as(f32, @floatFromInt(x)) / @as(f32, @floatFromInt(ramp.w - 1));
+            ui.fillRect(.{ .x = ramp.x + x, .y = ramp.y, .w = 4, .h = ramp.h }, landscapeColor(t));
+        }
+        ui.text(right_x, 532, std.fmt.bufPrint(&buffer, "loss {d:.3}", .{self.landscape_range.min}) catch "", .small, theme.text_dim);
+        ui.text(ramp.x + ramp.w + 8, 532, std.fmt.bufPrint(&buffer, "{d:.3}", .{self.landscape_range.max}) catch "", .small, theme.text_dim);
+
+        ui.text(right_x, 560, "The loss on a flat slice through the space of all weights,", .small, theme.text_disabled);
+        ui.text(right_x, 580, "chosen to pass through the starting and the current weights.", .small, theme.text_disabled);
+        ui.text(right_x, 600, "The line is the path training took, seen from above.", .small, theme.text_disabled);
     }
 };
