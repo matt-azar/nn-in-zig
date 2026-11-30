@@ -57,7 +57,18 @@ pub fn build(b: *std.Build) void {
     // `zig build run` runs a copy of the executable that sits next to them.
     var run_bundle: ?*std.Build.Step.WriteFile = null;
 
+    // `zig build dist` collects everything needed to run the program on a
+    // machine without Zig into one folder, ready to be zipped and shared.
+    const dist_name = b.fmt("nn-in-zig-{s}-{s}", .{ @tagName(target.result.os.tag), @tagName(target.result.cpu.arch) });
+    const dist_dir: std.Build.InstallDir = .{ .custom = dist_name };
+    const dist_step = b.step("dist", "Collect the program and its data into one folder for sharing");
+
     const resolved = target.result;
+    if (resolved.os.tag == .windows) {
+        // A window only: no console appears when the program is started by
+        // double-clicking it. Errors are reported in a message box.
+        exe.subsystem = .windows;
+    }
     if (resolved.os.tag == .windows and resolved.cpu.arch == .x86_64) {
         // On Windows there is no system SDL2, so use the official prebuilt
         // libraries. The DLLs are installed next to the executable.
@@ -91,6 +102,14 @@ pub fn build(b: *std.Build) void {
             const dll = root.path(b, b.fmt("lib/x64/{s}", .{dll_name}));
             b.getInstallStep().dependOn(&b.addInstallBinFile(dll, dll_name).step);
             _ = bundle.addCopyFile(dll, dll_name);
+
+            // The DLL and the licence of the library go into the shared folder.
+            dist_step.dependOn(&b.addInstallFileWithDir(dll, dist_dir, dll_name).step);
+            dist_step.dependOn(&b.addInstallFileWithDir(
+                root.path(b, "LICENSE.txt"),
+                dist_dir,
+                b.fmt("licenses/{s}-LICENSE.txt", .{package.library}),
+            ).step);
         }
     } else {
         exe.root_module.linkSystemLibrary("SDL2", .{});
@@ -100,6 +119,22 @@ pub fn build(b: *std.Build) void {
     }
 
     b.installArtifact(exe);
+
+    // The rest of the shared folder: the program, the data and a note on
+    // how to run it.
+    dist_step.dependOn(&b.addInstallArtifact(exe, .{
+        .dest_dir = .{ .override = dist_dir },
+        .pdb_dir = .disabled,
+    }).step);
+    dist_step.dependOn(&b.addInstallDirectory(.{
+        .source_dir = b.path("raw"),
+        .install_dir = dist_dir,
+        .install_subdir = "raw",
+    }).step);
+    dist_step.dependOn(&b.addInstallFileWithDir(b.path("mnist_model.bin"), dist_dir, "mnist_model.bin").step);
+    if (resolved.os.tag == .windows) {
+        dist_step.dependOn(&b.addInstallFileWithDir(b.path("packaging/README-windows.txt"), dist_dir, "README.txt").step);
+    }
 
     // `zig build run`. Runs from the project root so that the relative paths
     // `raw/...` and the model files resolve.
