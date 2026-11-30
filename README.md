@@ -11,7 +11,13 @@ The program implements a small neural network framework: networks built from ful
 -   **Autoencoder**: train a network to compress each digit to two numbers and rebuild it, then explore the map of digits it produces.
 -   **2D Classifier**: watch a tiny network learn to separate two classes of points in the plane.
 
-The program was written and tested on Linux. It also builds on Windows (x86_64). I don't know if it will work without modifications on macOS.
+The program runs on Linux and Windows. I don't know if it will work without modifications on macOS.
+
+## Download (Windows)
+
+To just run it, without installing Zig, download the latest zip from the [releases page](https://github.com/matt-azar/nn-in-zig/releases/latest), extract it, and double-click `nn-in-zig.exe`. The zip contains everything the program needs.
+
+The rest of this page, up to "Usage", is about building it from source.
 
 ## Requirements
 
@@ -41,6 +47,16 @@ zig build run
 ```
 
 The script puts the libraries in a `deps` folder in the project root (ignored by git), and the build uses them from there.
+
+### Packaging and releases
+
+```bash
+zig build dist
+```
+
+collects the program, the libraries it needs, the MNIST data and the pre-trained model into one folder under `zig-out/`, which can be zipped and given to someone who does not have Zig.
+
+To publish a Windows release, run the **Release** workflow from the repository's Actions tab with a version such as `v1.0.1`. It builds the package on Windows, starts the packaged program to check that it runs (`nn-in-zig --self-test`), and attaches the zip to a new GitHub release.
 
 ## Usage
 
@@ -152,3 +168,4 @@ The source is split into a library and an application. The library parts have no
     -   `help.zig`: the text of the help popups.
     -   `views/`: one file per tab.
     -   `sdl.h`: the SDL2 headers that the build translates to Zig.
+-   `packaging/`: the note and release text that go with the Windows download.

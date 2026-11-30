@@ -23,6 +23,18 @@ jobs:
         run: zig build
       - name: Test
         run: zig build test --summary all
+      # Start the real program, let it show every tab, and check that it
+      # exits cleanly. On Linux there is no display, so SDL draws off screen.
+      - name: Self-test (Linux)
+        if: runner.os == 'Linux'
+        run: SDL_VIDEODRIVER=dummy timeout 300 ./zig-out/bin/nn-in-zig --self-test
+      - name: Self-test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $p = Start-Process -FilePath "zig-out\bin\nn-in-zig.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Self-test failed with exit code $($p.ExitCode)" }
       # The fallback for machines where Zig cannot download SDL2 itself.
       - name: Fetch SDL2 with the fallback script
         if: runner.os == 'Windows'

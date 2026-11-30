@@ -25,6 +25,12 @@ const window_width = 940;
 const window_height = 700;
 const tab_bar_height = 44;
 
+const window_title = "Neural Network in Zig";
+/// A self-test shows every tab at least this long, and gives up after
+/// `self_test_max_frames` if the saved model has not loaded by then.
+const self_test_min_frames = 8 * 6 * 2;
+const self_test_max_frames = 60 * 60;
+
 const Tab = enum(u32) {
     digits,
     weights,
@@ -61,6 +67,9 @@ const App = struct {
     autoencoder: *AutoencoderView,
     classifier_2d: *Classifier2dView,
     quit: bool = false,
+    /// In a self-test the program runs by itself for a moment and exits.
+    self_test: bool = false,
+    self_test_passed: bool = false,
 
     fn handleEvent(self: *App, event: *const c.SDL_Event) void {
         // An open help popup takes all input except closing the window.
@@ -107,9 +116,24 @@ const App = struct {
         ui.line(0, tab_bar_height - 1, window_width, tab_bar_height - 1, theme.border);
     }
 
+    /// What the self-test does on each frame: show every tab in turn, then
+    /// stop once the saved model has loaded.
+    fn selfTestFrame(self: *App, frame: u32) void {
+        self.tab = tabs[(frame / 8) % tabs.len];
+        const busy = self.session.isBusy() or self.autoencoder.isBusy();
+        if (frame >= self_test_min_frames and !busy) {
+            self.self_test_passed = self.session.net != null;
+            self.quit = true;
+        } else if (frame >= self_test_max_frames) {
+            self.quit = true;
+        }
+    }
+
     fn run(self: *App) void {
-        while (!self.quit) {
+        var frame: u32 = 0;
+        while (!self.quit) : (frame += 1) {
             const frame_start = c.SDL_GetTicks();
+            if (self.self_test) self.selfTestFrame(frame);
 
             self.ui.beginFrame();
             var event: c.SDL_Event = undefined;
@@ -174,14 +198,62 @@ fn openFonts(renderer: *c.SDL_Renderer, override: ?[*:0]const u8) !Ui {
     return error.FontNotFound;
 }
 
+/// The reason the program could not start, for showing to the user.
+var failure_buffer: [512]u8 = undefined;
+var failure: []const u8 = "";
+
+/// Records why the program cannot continue, and logs it.
+fn explain(comptime format: []const u8, args: anytype) void {
+    failure = std.fmt.bufPrint(&failure_buffer, format, args) catch failure_buffer[0..0];
+    std.log.err(format, args);
+}
+
 fn sdlFailure(what: []const u8) error{SdlFailed} {
-    std.log.err("{s}: {s}. Is a display available?", .{ what, c.SDL_GetError() });
+    explain("{s}: {s}.", .{ what, c.SDL_GetError() });
     return error.SdlFailed;
 }
 
-pub fn main(init: std.process.Init) !void {
+pub fn main(init: std.process.Init) void {
+    // `--self-test` starts the program, shows every tab and exits: with
+    // status 0 if all went well. Used to check a build without a person.
+    var self_test = false;
+    const args = init.minimal.args.toSlice(init.arena.allocator()) catch &.{};
+    for (args) |arg| {
+        if (std.mem.eql(u8, arg, "--self-test")) self_test = true;
+    }
+
+    start(init, self_test) catch |err| {
+        if (failure.len == 0) explain("The program could not start: {s}.", .{@errorName(err)});
+        // When started by double-clicking there is no console to read the
+        // log from, so show the reason in a window.
+        if (!self_test) {
+            var message: [failure_buffer.len + 1]u8 = undefined;
+            @memcpy(message[0..failure.len], failure);
+            message[failure.len] = 0;
+            _ = c.SDL_ShowSimpleMessageBox(c.SDL_MESSAGEBOX_ERROR, window_title, &message, null);
+        }
+        std.process.exit(1);
+    };
+}
+
+/// Makes the folder of the program the current one if the data is there and
+/// not in the current folder, so that the program can be started from
+/// anywhere (a shortcut, another folder in a terminal).
+fn findData(io: Io) void {
+    if (Io.Dir.cwd().access(io, train_image_file, .{})) |_| return else |_| {}
+    var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const length = std.process.executableDirPath(io, &buffer) catch return;
+    const program_dir = Io.Dir.cwd().openDir(io, buffer[0..length], .{}) catch return;
+    defer program_dir.close(io);
+    program_dir.access(io, train_image_file, .{}) catch return;
+    std.process.setCurrentPath(io, buffer[0..length]) catch {};
+}
+
+fn start(init: std.process.Init, self_test: bool) !void {
     const allocator = init.gpa;
     const io = init.io;
+
+    findData(io);
 
     // The dataset is loaded once and shared, read-only, with the training thread.
     const train_images = try loadImagesOrExplain(allocator, io, train_image_file);
@@ -194,7 +266,7 @@ pub fn main(init: std.process.Init) !void {
     defer allocator.free(test_labels);
 
     if (train_images.count != train_labels.len or test_images.count != test_labels.len) {
-        std.log.err("Mismatch between the number of images and labels.", .{});
+        explain("The MNIST files in the 'raw' folder do not match each other.", .{});
         return error.DatasetMismatch;
     }
 
@@ -207,7 +279,7 @@ pub fn main(init: std.process.Init) !void {
 
     const centered: c_int = 0x2FFF0000; // SDL_WINDOWPOS_CENTERED
     const window = c.SDL_CreateWindow(
-        "Neural Network in Zig - MNIST digits",
+        window_title,
         centered,
         centered,
         window_width,
@@ -226,7 +298,7 @@ pub fn main(init: std.process.Init) !void {
     defer if (font_override) |path| allocator.free(path);
 
     var ui = openFonts(renderer, if (font_override) |path| path.ptr else null) catch |err| {
-        std.log.err(
+        explain(
             "No usable TrueType font was found. Set the NN_FONT environment variable to the path of a .ttf file.",
             .{},
         );
@@ -295,17 +367,26 @@ pub fn main(init: std.process.Init) !void {
         .ideal_digits = &ideal_digits,
         .autoencoder = &autoencoder,
         .classifier_2d = &classifier_2d,
+        .self_test = self_test,
     };
 
     c.SDL_StartTextInput();
     defer c.SDL_StopTextInput();
 
     app.run();
+
+    if (self_test and !app.self_test_passed) {
+        explain("Self-test failed: the saved model did not load.", .{});
+        return error.SelfTestFailed;
+    }
 }
 
 fn explainMissingFile(file_name: []const u8, err: anyerror) void {
-    std.log.err(
-        "Could not load '{s}': {s}. Run the program from the project root (e.g. with `zig build run`).",
+    explain(
+        "Could not load the file '{s}' ({s}).\n\n" ++
+            "The program needs the 'raw' folder next to it.\n" ++
+            "If you downloaded it as a zip file, extract the whole zip first\n" ++
+            "and start the program from the extracted folder.",
         .{ file_name, @errorName(err) },
     );
 }
