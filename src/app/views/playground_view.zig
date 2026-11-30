@@ -1,4 +1,4 @@
-//! The "Playground" tab: a small network learns to separate two classes of
+//! The "2D Classifier" tab: a small network learns to separate two classes of
 //! points in the plane while the decision boundary is drawn as it forms.
 const std = @import("std");
 const c = @import("sdl");
@@ -286,7 +286,7 @@ pub const PlaygroundView = struct {
         var buffer: [128]u8 = undefined;
 
         ui.panel(left_card, theme.panel, theme.border);
-        ui.headingWithHelp(left_x, 70, "Playground", &help.playground);
+        ui.headingWithHelp(left_x, 70, "2D Classifier", &help.playground);
 
         ui.text(left_x, 140, "Dataset", .body, theme.text);
         for ([_]playground.Shape{ .spiral, .circles, .xor }, 0..) |shape, i| {

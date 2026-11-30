@@ -279,7 +279,7 @@ pub const layers: HelpTopic = .{
 };
 
 pub const imagine: HelpTopic = .{
-    .title = "Imagine",
+    .title = "Ideal digits",
     .pages = &.{
         .{
             .heading = "What it does",
@@ -364,7 +364,7 @@ pub const code_space: HelpTopic = .{
 };
 
 pub const playground: HelpTopic = .{
-    .title = "Playground",
+    .title = "2D classifier",
     .pages = &.{
         .{
             .paragraphs = &.{

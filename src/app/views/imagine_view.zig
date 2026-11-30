@@ -1,4 +1,4 @@
-//! The "Imagine" tab: what does each digit look like to the model?
+//! The "Ideal Digits" tab: what does each digit look like to the model?
 //!
 //! Instead of adjusting the weights to fit an image, this adjusts an image to
 //! fit the weights: starting from an empty picture, it repeatedly nudges the
@@ -187,7 +187,7 @@ pub const ImagineView = struct {
         const have_model = if (self.session.net) |*net| usable(net) else false;
 
         ui.panel(left_card, theme.panel, theme.border);
-        ui.headingWithHelp(left_x, 70, "Imagine", &help.imagine);
+        ui.headingWithHelp(left_x, 70, "Ideal Digits", &help.imagine);
 
         ui.text(left_x, 120, "Start from", .body, theme.text);
         if (ui.toggle(blank_id, .{ .x = field_x, .y = 112, .w = 80, .h = 34 }, "Blank", self.start == .blank, true)) {
