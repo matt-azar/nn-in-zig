@@ -8,9 +8,9 @@ const Drawing = @import("drawing.zig").Drawing;
 const DigitsView = @import("views/digits_view.zig").DigitsView;
 const WeightsView = @import("views/weights_view.zig").WeightsView;
 const ActivationsView = @import("views/activations_view.zig").ActivationsView;
-const ImagineView = @import("views/imagine_view.zig").ImagineView;
+const IdealDigitsView = @import("views/ideal_digits_view.zig").IdealDigitsView;
 const AutoencoderView = @import("views/autoencoder_view.zig").AutoencoderView;
-const PlaygroundView = @import("views/playground_view.zig").PlaygroundView;
+const Classifier2dView = @import("views/classifier_2d_view.zig").Classifier2dView;
 const ui_mod = @import("ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
@@ -29,22 +29,22 @@ const Tab = enum(u32) {
     digits,
     weights,
     activations,
-    imagine,
+    ideal_digits,
     autoencoder,
-    playground,
+    classifier_2d,
 
     fn label(self: Tab) []const u8 {
         return switch (self) {
             .digits => "Digits",
             .weights => "Weights",
             .activations => "Activations",
-            .imagine => "Ideal Digits",
+            .ideal_digits => "Ideal Digits",
             .autoencoder => "Autoencoder",
-            .playground => "2D Classifier",
+            .classifier_2d => "2D Classifier",
         };
     }
 };
-const tabs = [_]Tab{ .digits, .weights, .activations, .imagine, .autoencoder, .playground };
+const tabs = [_]Tab{ .digits, .weights, .activations, .ideal_digits, .autoencoder, .classifier_2d };
 /// Widget identifiers of the tabs; kept apart from those of the views.
 const tab_id_base = 900;
 
@@ -57,9 +57,9 @@ const App = struct {
     digits: *DigitsView,
     weights: *WeightsView,
     activations: *ActivationsView,
-    imagine: *ImagineView,
+    ideal_digits: *IdealDigitsView,
     autoencoder: *AutoencoderView,
-    playground: *PlaygroundView,
+    classifier_2d: *Classifier2dView,
     quit: bool = false,
 
     fn handleEvent(self: *App, event: *const c.SDL_Event) void {
@@ -77,8 +77,8 @@ const App = struct {
                     self.quit = true;
                 },
                 c.SDLK_SPACE => switch (self.tab) {
-                    .playground => self.playground.toggleRunning(self.ui),
-                    .imagine => self.imagine.toggleRunning(),
+                    .classifier_2d => self.classifier_2d.toggleRunning(self.ui),
+                    .ideal_digits => self.ideal_digits.toggleRunning(),
                     else => {},
                 },
                 else => {},
@@ -119,7 +119,7 @@ const App = struct {
             self.drawing.update();
             self.digits.update();
             self.autoencoder.update();
-            self.playground.update();
+            self.classifier_2d.update();
 
             self.ui.clear(theme.background);
             const modal = self.ui.modalOpen();
@@ -129,9 +129,9 @@ const App = struct {
                 .digits => self.digits.draw(self.ui),
                 .weights => self.weights.draw(self.ui, self.session),
                 .activations => self.activations.draw(self.ui),
-                .imagine => self.imagine.draw(self.ui),
+                .ideal_digits => self.ideal_digits.draw(self.ui),
                 .autoencoder => self.autoencoder.draw(self.ui),
-                .playground => self.playground.draw(self.ui),
+                .classifier_2d => self.classifier_2d.draw(self.ui),
             }
             // A popup opened during this frame is drawn from the next one.
             if (modal) self.ui.endModal(window_width, window_height);
@@ -267,10 +267,10 @@ pub fn main(init: std.process.Init) !void {
     };
     defer activations.deinit();
 
-    var imagine = ImagineView.init(renderer, &session, seed_prng.random().int(u64)) catch |err| switch (err) {
+    var ideal_digits = IdealDigitsView.init(renderer, &session, seed_prng.random().int(u64)) catch |err| switch (err) {
         error.SdlFailed => return sdlFailure("Could not create a texture"),
     };
-    defer imagine.deinit();
+    defer ideal_digits.deinit();
 
     var autoencoder = AutoencoderView.init(allocator, io, renderer, dataset, seed_prng.random().int(u64)) catch |err| switch (err) {
         error.SdlFailed => return sdlFailure("Could not create a texture"),
@@ -278,11 +278,11 @@ pub fn main(init: std.process.Init) !void {
     };
     defer autoencoder.deinit();
 
-    var playground = PlaygroundView.init(allocator, renderer, seed_prng.random().int(u64)) catch |err| switch (err) {
+    var classifier_2d = Classifier2dView.init(allocator, renderer, seed_prng.random().int(u64)) catch |err| switch (err) {
         error.SdlFailed => return sdlFailure("Could not create a texture"),
         else => |e| return e,
     };
-    defer playground.deinit();
+    defer classifier_2d.deinit();
 
     var app: App = .{
         .renderer = renderer,
@@ -292,9 +292,9 @@ pub fn main(init: std.process.Init) !void {
         .digits = &digits,
         .weights = &weights,
         .activations = &activations,
-        .imagine = &imagine,
+        .ideal_digits = &ideal_digits,
         .autoencoder = &autoencoder,
-        .playground = &playground,
+        .classifier_2d = &classifier_2d,
     };
 
     c.SDL_StartTextInput();

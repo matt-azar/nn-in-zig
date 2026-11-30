@@ -36,7 +36,7 @@ pub const theme = struct {
     pub const warning = Color.rgb(0xf0a04b);
     pub const track = Color.rgb(0x2b303a);
     pub const selected = Color.rgb(0x25406b);
-    /// The two classes of the playground, and negative / positive weights.
+    /// The two classes of the 2D classifier, and negative / positive weights.
     pub const class_a = Color.rgb(0x3d8bfd);
     pub const class_b = Color.rgb(0xf0843c);
 };

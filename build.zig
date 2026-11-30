@@ -122,7 +122,7 @@ pub fn build(b: *std.Build) void {
     test_modules.append(b.graph.arena, nn) catch @panic("OOM");
     test_modules.append(b.graph.arena, data) catch @panic("OOM");
     // The parts of the application that do not touch the window.
-    for ([_][]const u8{ "canvas.zig", "preprocess.zig", "trainer.zig", "playground.zig", "autoencoder.zig", "landscape.zig" }) |file| {
+    for ([_][]const u8{ "canvas.zig", "preprocess.zig", "trainer.zig", "classifier_2d.zig", "autoencoder.zig", "landscape.zig" }) |file| {
         test_modules.append(b.graph.arena, b.createModule(.{
             .root_source_file = b.path(b.fmt("src/app/{s}", .{file})),
             .target = target,

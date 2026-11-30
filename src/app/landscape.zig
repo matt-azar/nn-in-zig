@@ -299,14 +299,14 @@ pub const Landscape = struct {
 };
 
 const testing = std.testing;
-const playground = @import("playground.zig");
+const classifier_2d = @import("classifier_2d.zig");
 
-fn complete(landscape: *Landscape, session: *playground.Session) void {
+fn complete(landscape: *Landscape, session: *classifier_2d.Session) void {
     while (!landscape.advance(&session.net, &session.points, 4)) {}
 }
 
 test "the slice contains the starting and the current weights" {
-    var session = try playground.Session.init(testing.allocator, .xor, &.{.{ .size = 8, .activation = .tanh }}, 4, 9);
+    var session = try classifier_2d.Session.init(testing.allocator, .xor, &.{.{ .size = 8, .activation = .tanh }}, 4, 9);
     defer session.deinit();
     var landscape = try Landscape.init(testing.allocator, &session.net, 1);
     defer landscape.deinit();
@@ -350,7 +350,7 @@ test "the slice contains the starting and the current weights" {
 }
 
 test "the path is thinned when it gets long" {
-    var session = try playground.Session.init(testing.allocator, .xor, &.{.{ .size = 4, .activation = .tanh }}, 4, 9);
+    var session = try classifier_2d.Session.init(testing.allocator, .xor, &.{.{ .size = 4, .activation = .tanh }}, 4, 9);
     defer session.deinit();
     var landscape = try Landscape.init(testing.allocator, &session.net, 1);
     defer landscape.deinit();

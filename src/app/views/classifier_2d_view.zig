@@ -3,8 +3,8 @@
 const std = @import("std");
 const c = @import("sdl");
 const nn = @import("nn");
-const playground = @import("../playground.zig");
-const Session = playground.Session;
+const classifier_2d = @import("../classifier_2d.zig");
+const Session = classifier_2d.Session;
 const landscape_mod = @import("../landscape.zig");
 const Landscape = landscape_mod.Landscape;
 const help = @import("../help.zig");
@@ -59,7 +59,7 @@ fn id(widget: Id) u32 {
 
 const MessageKind = enum { info, warning, failure };
 
-pub const PlaygroundView = struct {
+pub const Classifier2dView = struct {
     allocator: std.mem.Allocator,
     renderer: *c.SDL_Renderer,
     /// The network's prediction over the plane.
@@ -72,7 +72,7 @@ pub const PlaygroundView = struct {
     landscape_texture: *c.SDL_Texture,
     landscape_range: struct { min: f32, max: f32 } = .{ .min = 0, .max = 1 },
 
-    shape: playground.Shape = .spiral,
+    shape: classifier_2d.Shape = .spiral,
     hidden_field: ui_mod.TextField = .init(default_hidden),
     activation: nn.Activation = .relu,
     rate_field: ui_mod.TextField = .init(default_learning_rate),
@@ -88,7 +88,7 @@ pub const PlaygroundView = struct {
     message_len: usize = 0,
     message_kind: MessageKind = .info,
 
-    pub fn init(allocator: std.mem.Allocator, renderer: *c.SDL_Renderer, seed: u64) !PlaygroundView {
+    pub fn init(allocator: std.mem.Allocator, renderer: *c.SDL_Renderer, seed: u64) !Classifier2dView {
         const texture = c.SDL_CreateTexture(
             renderer,
             c.SDL_PIXELFORMAT_ARGB8888,
@@ -110,7 +110,7 @@ pub const PlaygroundView = struct {
         _ = c.SDL_SetTextureScaleMode(landscape_texture, c.SDL_ScaleModeLinear);
 
         var prng = std.Random.DefaultPrng.init(seed);
-        var view: PlaygroundView = .{
+        var view: Classifier2dView = .{
             .allocator = allocator,
             .renderer = renderer,
             .boundary_texture = texture,
@@ -122,20 +122,20 @@ pub const PlaygroundView = struct {
         return view;
     }
 
-    pub fn deinit(self: *PlaygroundView) void {
+    pub fn deinit(self: *Classifier2dView) void {
         if (self.landscape) |*landscape| landscape.deinit();
         if (self.session) |*session| session.deinit();
         c.SDL_DestroyTexture(self.landscape_texture);
         c.SDL_DestroyTexture(self.boundary_texture);
     }
 
-    fn setMessage(self: *PlaygroundView, kind: MessageKind, comptime format: []const u8, args: anytype) void {
+    fn setMessage(self: *Classifier2dView, kind: MessageKind, comptime format: []const u8, args: anytype) void {
         const text = std.fmt.bufPrint(&self.message, format, args) catch self.message[0..0];
         self.message_len = text.len;
         self.message_kind = kind;
     }
 
-    fn parseHidden(self: *PlaygroundView, out: *[nn.max_hidden_layers]nn.LayerSpec) ?[]nn.LayerSpec {
+    fn parseHidden(self: *Classifier2dView, out: *[nn.max_hidden_layers]nn.LayerSpec) ?[]nn.LayerSpec {
         return nn.parseHiddenLayers(self.hidden_field.slice(), self.activation, max_layer_size, out) catch |err| {
             switch (err) {
                 error.TooManyLayers => self.setMessage(.warning, "At most {d} hidden layers.", .{nn.max_hidden_layers}),
@@ -148,7 +148,7 @@ pub const PlaygroundView = struct {
 
     /// Replaces the network with a freshly initialized one built from the
     /// current settings. Returns false if the settings are invalid.
-    fn rebuild(self: *PlaygroundView) bool {
+    fn rebuild(self: *Classifier2dView) bool {
         var specs: [nn.max_hidden_layers]nn.LayerSpec = undefined;
         const hidden = self.parseHidden(&specs) orelse return false;
         const session = Session.init(
@@ -176,7 +176,7 @@ pub const PlaygroundView = struct {
     }
 
     /// Whether the network was built from the settings currently shown.
-    fn sessionMatchesSettings(self: *PlaygroundView) bool {
+    fn sessionMatchesSettings(self: *Classifier2dView) bool {
         const session = &(self.session orelse return false);
         var specs: [nn.max_hidden_layers]nn.LayerSpec = undefined;
         const hidden = self.parseHidden(&specs) orelse return false;
@@ -185,7 +185,7 @@ pub const PlaygroundView = struct {
 
     /// Checks the settings before training. Returns false, with a message,
     /// if they are invalid.
-    fn prepare(self: *PlaygroundView, ui: *Ui) bool {
+    fn prepare(self: *Classifier2dView, ui: *Ui) bool {
         const rate = std.fmt.parseFloat(f32, self.rate_field.slice()) catch 0.0;
         if (!(rate > 0.0 and rate <= 1.0)) {
             self.setMessage(.warning, "Learning rate must be greater than 0 and at most 1.", .{});
@@ -199,21 +199,21 @@ pub const PlaygroundView = struct {
         return true;
     }
 
-    fn start(self: *PlaygroundView, ui: *Ui) void {
+    fn start(self: *Classifier2dView, ui: *Ui) void {
         if (self.prepare(ui)) self.running = true;
     }
 
     /// Trains for exactly one epoch: one pass over the points.
-    fn step(self: *PlaygroundView, ui: *Ui) void {
+    fn step(self: *Classifier2dView, ui: *Ui) void {
         if (self.running or !self.prepare(ui)) return;
         self.train(1);
     }
 
-    pub fn toggleRunning(self: *PlaygroundView, ui: *Ui) void {
+    pub fn toggleRunning(self: *Classifier2dView, ui: *Ui) void {
         if (self.running) self.running = false else self.start(ui);
     }
 
-    fn setShape(self: *PlaygroundView, shape: playground.Shape) void {
+    fn setShape(self: *Classifier2dView, shape: classifier_2d.Shape) void {
         if (shape == self.shape) return;
         const previous = self.shape;
         self.shape = shape;
@@ -223,7 +223,7 @@ pub const PlaygroundView = struct {
     }
 
     /// Called every frame, whether or not the tab is visible.
-    pub fn update(self: *PlaygroundView) void {
+    pub fn update(self: *Classifier2dView) void {
         if (!self.running) return;
 
         // The learning rate can be changed while training.
@@ -235,7 +235,7 @@ pub const PlaygroundView = struct {
 
     /// Trains for `epochs` passes over the points and brings everything
     /// shown up to date.
-    fn train(self: *PlaygroundView, epochs: u32) void {
+    fn train(self: *Classifier2dView, epochs: u32) void {
         const session = &(self.session orelse return);
         for (0..epochs) |_| session.trainEpoch(self.learning_rate);
         session.evaluate();
@@ -249,7 +249,7 @@ pub const PlaygroundView = struct {
     }
 
     /// Samples the network's prediction over the plane into the texture.
-    fn renderBoundary(self: *PlaygroundView) void {
+    fn renderBoundary(self: *Classifier2dView) void {
         const session = &(self.session orelse return);
         var pixels: [grid * grid]u32 = undefined;
         for (0..grid) |row| {
@@ -277,19 +277,19 @@ pub const PlaygroundView = struct {
 
     // ---- drawing ----
 
-    pub fn draw(self: *PlaygroundView, ui: *Ui) void {
+    pub fn draw(self: *Classifier2dView, ui: *Ui) void {
         self.drawSettingsCard(ui);
         self.drawPlotCard(ui);
     }
 
-    fn drawSettingsCard(self: *PlaygroundView, ui: *Ui) void {
+    fn drawSettingsCard(self: *Classifier2dView, ui: *Ui) void {
         var buffer: [128]u8 = undefined;
 
         ui.panel(left_card, theme.panel, theme.border);
-        ui.headingWithHelp(left_x, 70, "2D Classifier", &help.playground);
+        ui.headingWithHelp(left_x, 70, "2D Classifier", &help.classifier_2d);
 
         ui.text(left_x, 140, "Dataset", .body, theme.text);
-        for ([_]playground.Shape{ .spiral, .circles, .xor }, 0..) |shape, i| {
+        for ([_]classifier_2d.Shape{ .spiral, .circles, .xor }, 0..) |shape, i| {
             const widget = id(.shape_first) + @as(u32, @intCast(i));
             if (ui.toggle(widget, optionRect(i, 132), shape.label(), self.shape == shape, true)) self.setShape(shape);
         }
@@ -297,7 +297,7 @@ pub const PlaygroundView = struct {
         // The layer settings are fixed while training; pause or reset to change them.
         const editable = !self.running;
         const label_color = if (editable) theme.text else theme.text_disabled;
-        ui.labelWithHelp(left_x, 184, "Hidden layers", .body, label_color, &help.playground_layers);
+        ui.labelWithHelp(left_x, 184, "Hidden layers", .body, label_color, &help.classifier_2d_layers);
         ui.textField(id(.hidden), hidden_field_rect, &self.hidden_field, .list, editable);
         ui.labelWithHelp(left_x, 228, "Activation", .body, label_color, &help.activation);
         if (ui.button(id(.activation), activation_rect, self.activation.label(), .secondary, editable)) {
@@ -349,7 +349,7 @@ pub const PlaygroundView = struct {
         ui.text(left_x, 646, self.message[0..self.message_len], .small, message_color);
     }
 
-    fn drawPlotCard(self: *PlaygroundView, ui: *Ui) void {
+    fn drawPlotCard(self: *Classifier2dView, ui: *Ui) void {
         ui.panel(right_card, theme.panel, theme.border);
         ui.text(right_x, 70, if (self.plot == .boundary) "Decision boundary" else "Loss landscape", .heading, theme.text);
         if (ui.toggle(id(.show_boundary), .{ .x = right_x + 214, .y = 68, .w = 91, .h = 30 }, "Boundary", self.plot == .boundary, true)) {
@@ -364,7 +364,7 @@ pub const PlaygroundView = struct {
         }
     }
 
-    fn drawBoundary(self: *PlaygroundView, ui: *Ui) void {
+    fn drawBoundary(self: *Classifier2dView, ui: *Ui) void {
         if (self.boundary_dirty) {
             self.boundary_dirty = false;
             self.renderBoundary();
@@ -417,7 +417,7 @@ pub const PlaygroundView = struct {
         };
     }
 
-    fn drawLandscape(self: *PlaygroundView, ui: *Ui) void {
+    fn drawLandscape(self: *Classifier2dView, ui: *Ui) void {
         var buffer: [64]u8 = undefined;
         ui.panel(plot_rect.inset(-1), theme.field, theme.border);
 

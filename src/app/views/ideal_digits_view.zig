@@ -50,7 +50,7 @@ const reset_id = 131;
 const blank_id = 132;
 const noise_id = 133;
 
-pub const ImagineView = struct {
+pub const IdealDigitsView = struct {
     renderer: *c.SDL_Renderer,
     session: *ModelSession,
     prng: std.Random.DefaultPrng,
@@ -70,7 +70,7 @@ pub const ImagineView = struct {
     steps: u32 = 0,
     seen_generation: ?u32 = null,
 
-    pub fn init(renderer: *c.SDL_Renderer, session: *ModelSession, seed: u64) !ImagineView {
+    pub fn init(renderer: *c.SDL_Renderer, session: *ModelSession, seed: u64) !IdealDigitsView {
         const texture = c.SDL_CreateTexture(
             renderer,
             c.SDL_PIXELFORMAT_ARGB8888,
@@ -78,7 +78,7 @@ pub const ImagineView = struct {
             digit_count * side,
             side,
         ) orelse return error.SdlFailed;
-        var view: ImagineView = .{
+        var view: IdealDigitsView = .{
             .renderer = renderer,
             .session = session,
             .prng = std.Random.DefaultPrng.init(seed),
@@ -88,7 +88,7 @@ pub const ImagineView = struct {
         return view;
     }
 
-    pub fn deinit(self: *ImagineView) void {
+    pub fn deinit(self: *IdealDigitsView) void {
         c.SDL_DestroyTexture(self.texture);
     }
 
@@ -97,7 +97,7 @@ pub const ImagineView = struct {
     }
 
     /// Starts all ten images over.
-    fn reset(self: *ImagineView) void {
+    fn reset(self: *IdealDigitsView) void {
         const random = self.prng.random();
         for (&self.images) |*image| {
             for (image) |*pixel| {
@@ -112,13 +112,13 @@ pub const ImagineView = struct {
         self.upload();
     }
 
-    pub fn toggleRunning(self: *ImagineView) void {
+    pub fn toggleRunning(self: *IdealDigitsView) void {
         self.running = !self.running and self.session.net != null;
     }
 
     /// One step for each digit: move the pixels so that the network becomes
     /// more sure of that digit.
-    fn step(self: *ImagineView, net: *Network) void {
+    fn step(self: *IdealDigitsView, net: *Network) void {
         var gradient: [image_size]f32 = undefined;
         for (&self.images, 0..) |*image, digit| {
             net.forward(image, 0.0, .Inference);
@@ -134,7 +134,7 @@ pub const ImagineView = struct {
     }
 
     /// Asks the network what it thinks of the images as they are now.
-    fn measure(self: *ImagineView) void {
+    fn measure(self: *IdealDigitsView) void {
         const net = &(self.session.net orelse return);
         if (!usable(net)) return;
         for (&self.images, 0..) |*image, digit| {
@@ -146,7 +146,7 @@ pub const ImagineView = struct {
 
     /// The images are shown with their brightest pixel as white: the model
     /// is often satisfied by very faint ink, which would be hard to see.
-    fn upload(self: *ImagineView) void {
+    fn upload(self: *IdealDigitsView) void {
         var pixels: [digit_count * image_size]u32 = undefined;
         for (self.images, 0..) |image, digit| {
             var brightest: f32 = 0;
@@ -160,7 +160,7 @@ pub const ImagineView = struct {
         _ = c.SDL_UpdateTexture(self.texture, null, &pixels, digit_count * side * @sizeOf(u32));
     }
 
-    pub fn draw(self: *ImagineView, ui: *Ui) void {
+    pub fn draw(self: *IdealDigitsView, ui: *Ui) void {
         // A new model has its own ideas: start over.
         if (self.seen_generation != self.session.generation) {
             self.seen_generation = self.session.generation;
@@ -182,12 +182,12 @@ pub const ImagineView = struct {
         self.drawImagesCard(ui);
     }
 
-    fn drawSettingsCard(self: *ImagineView, ui: *Ui) void {
+    fn drawSettingsCard(self: *IdealDigitsView, ui: *Ui) void {
         var buffer: [64]u8 = undefined;
         const have_model = if (self.session.net) |*net| usable(net) else false;
 
         ui.panel(left_card, theme.panel, theme.border);
-        ui.headingWithHelp(left_x, 70, "Ideal Digits", &help.imagine);
+        ui.headingWithHelp(left_x, 70, "Ideal Digits", &help.ideal_digits);
 
         ui.text(left_x, 120, "Start from", .body, theme.text);
         if (ui.toggle(blank_id, .{ .x = field_x, .y = 112, .w = 80, .h = 34 }, "Blank", self.start == .blank, true)) {
@@ -220,7 +220,7 @@ pub const ImagineView = struct {
         }
     }
 
-    fn drawImagesCard(self: *ImagineView, ui: *Ui) void {
+    fn drawImagesCard(self: *IdealDigitsView, ui: *Ui) void {
         var buffer: [64]u8 = undefined;
 
         ui.panel(right_card, theme.panel, theme.border);
