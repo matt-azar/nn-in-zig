@@ -2,7 +2,7 @@
 
 Written for Zig 0.17.1. (Older Zig versions cannot build it.)
 
-The program implements a small neural network framework: networks built from fully connected, convolution and pooling layers, trained by backpropagation. It comes with a window for trying it out, with six tabs:
+The program implements a small neural network framework: networks built from fully connected, convolution and pooling layers, trained by backpropagation. It comes with a window for trying it out, with seven tabs:
 
 -   **Digits**: train a network on the MNIST handwritten digits, then draw a digit and watch the prediction update as you draw.
 -   **Weights**: see what each neuron of the first layer has learned, as a picture.
@@ -10,6 +10,7 @@ The program implements a small neural network framework: networks built from ful
 -   **Ideal Digits**: see what each digit looks like to the model.
 -   **Autoencoder**: train a network to compress each digit to two numbers and rebuild it, then explore the map of digits it produces.
 -   **2D Classifier**: watch a tiny network learn to separate two classes of points in the plane.
+-   **Descent**: watch gradient descent find the minimum of a loss surface, drawn in three dimensions.
 
 The program runs on Linux and Windows. I don't know if it will work without modifications on macOS.
 
@@ -131,7 +132,20 @@ A network with two inputs (the x and y of a point) learns to tell two classes of
 -   **Reset** starts over with new random weights.
 -   **Surface** switches the right side from the decision boundary to the loss surface: the loss as a function of the weights, on a flat slice through the space of all weights, drawn as a contour map (low loss in blue and green, high loss in brown and pale). The slice is chosen to pass through the weights training started from and the weights now. The white line is the path training took between them, seen from above, and the arrow is the next training step: its direction, and how far it will go. The map is recomputed as training moves on.
 
+To see a whole loss surface, and not a slice of one, use the Descent tab.
+
 Things to try: XOR with no hidden layers (a straight line cannot separate it), or the spiral with Tanh instead of ReLU (much slower to learn).
+
+### Descent
+
+Gradient descent on models with only two weights. With two weights the loss is a surface that can be drawn completely, so this tab shows what "descending the loss surface" means: on the left as a contour map seen from above, on the right in three dimensions (drag to rotate).
+
+-   Pick a surface. **Bowl** fits a line to points and has one minimum. **Ravine** fits the same line to points that are not centered around zero, which gives a long narrow valley. **Saddle** is a network with one hidden neuron: two equally good minima with a saddle point between them.
+-   **Step** takes one step of gradient descent: the weights move against the gradient, by the learning rate times its size. **Start** (or `Space`) takes steps continuously and **Reset** goes back to the start.
+-   The ball is at the current weights, the white line is the path so far and the arrow is the next step.
+-   Click or drag on the map to start from somewhere else.
+
+Things to try: a learning rate of `0.9` on the bowl (the steps overshoot and zigzag) and `1.1` (they diverge); the ravine one step at a time, to see descent bounce between the walls while it creeps along the floor; on the saddle, starts above and below the middle of the map, which end in different minima.
 
 ## The network
 
@@ -162,6 +176,8 @@ The source is split into a library and an application. The library parts have no
     -   `autoencoder.zig`: building autoencoders and running their two halves.
     -   `classifier_2d.zig`: training on the point sets of the 2D Classifier tab.
     -   `loss_surface.zig`: the loss surface of a 2D classifier network.
+    -   `descent.zig`: gradient descent on the two-weight models of the Descent tab.
+    -   `relief.zig`, `color.zig`: drawing a height field as a contour map.
     -   `drawing.zig`: the digit being drawn, shared by the tabs that show it.
     -   `canvas.zig`, `preprocess.zig`: the drawing canvas and the centering of drawn digits.
     -   `ui.zig`: a small widget layer (buttons, text fields, tabs) on top of SDL2.

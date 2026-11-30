@@ -11,6 +11,7 @@ const ActivationsView = @import("views/activations_view.zig").ActivationsView;
 const IdealDigitsView = @import("views/ideal_digits_view.zig").IdealDigitsView;
 const AutoencoderView = @import("views/autoencoder_view.zig").AutoencoderView;
 const Classifier2dView = @import("views/classifier_2d_view.zig").Classifier2dView;
+const DescentView = @import("views/descent_view.zig").DescentView;
 const ui_mod = @import("ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
@@ -26,9 +27,11 @@ const window_height = 700;
 const tab_bar_height = 44;
 
 const window_title = "Neural Network in Zig";
-/// A self-test shows every tab at least this long, and gives up after
+/// A self-test shows each tab for `self_test_frames_per_tab` frames, goes
+/// through all of them at least twice, and gives up after
 /// `self_test_max_frames` if the saved model has not loaded by then.
-const self_test_min_frames = 8 * 6 * 2;
+const self_test_frames_per_tab = 8;
+const self_test_min_frames = self_test_frames_per_tab * tabs.len * 2;
 const self_test_max_frames = 60 * 60;
 
 const Tab = enum(u32) {
@@ -38,6 +41,7 @@ const Tab = enum(u32) {
     ideal_digits,
     autoencoder,
     classifier_2d,
+    descent,
 
     fn label(self: Tab) []const u8 {
         return switch (self) {
@@ -47,10 +51,11 @@ const Tab = enum(u32) {
             .ideal_digits => "Ideal Digits",
             .autoencoder => "Autoencoder",
             .classifier_2d => "2D Classifier",
+            .descent => "Descent",
         };
     }
 };
-const tabs = [_]Tab{ .digits, .weights, .activations, .ideal_digits, .autoencoder, .classifier_2d };
+const tabs = [_]Tab{ .digits, .weights, .activations, .ideal_digits, .autoencoder, .classifier_2d, .descent };
 /// Widget identifiers of the tabs; kept apart from those of the views.
 const tab_id_base = 900;
 
@@ -66,6 +71,7 @@ const App = struct {
     ideal_digits: *IdealDigitsView,
     autoencoder: *AutoencoderView,
     classifier_2d: *Classifier2dView,
+    descent: *DescentView,
     quit: bool = false,
     /// In a self-test the program runs by itself for a moment and exits.
     self_test: bool = false,
@@ -87,6 +93,7 @@ const App = struct {
                 },
                 c.SDLK_SPACE => switch (self.tab) {
                     .classifier_2d => self.classifier_2d.toggleRunning(self.ui),
+                    .descent => self.descent.toggleRunning(self.ui),
                     .ideal_digits => self.ideal_digits.toggleRunning(),
                     else => {},
                 },
@@ -97,6 +104,7 @@ const App = struct {
         switch (self.tab) {
             .digits => self.digits.handleEvent(event, self.ui),
             .activations => self.activations.handleEvent(event, self.ui),
+            .descent => self.descent.handleEvent(event),
             else => {},
         }
         self.ui.handleEvent(event);
@@ -119,7 +127,7 @@ const App = struct {
     /// What the self-test does on each frame: show every tab in turn, then
     /// stop once the saved model has loaded.
     fn selfTestFrame(self: *App, frame: u32) void {
-        self.tab = tabs[(frame / 8) % tabs.len];
+        self.tab = tabs[(frame / self_test_frames_per_tab) % tabs.len];
         const busy = self.session.isBusy() or self.autoencoder.isBusy();
         if (frame >= self_test_min_frames and !busy) {
             self.self_test_passed = self.session.net != null;
@@ -144,6 +152,7 @@ const App = struct {
             self.digits.update();
             self.autoencoder.update();
             self.classifier_2d.update();
+            self.descent.update();
 
             self.ui.clear(theme.background);
             const modal = self.ui.modalOpen();
@@ -156,6 +165,7 @@ const App = struct {
                 .ideal_digits => self.ideal_digits.draw(self.ui),
                 .autoencoder => self.autoencoder.draw(self.ui),
                 .classifier_2d => self.classifier_2d.draw(self.ui),
+                .descent => self.descent.draw(self.ui),
             }
             // A popup opened during this frame is drawn from the next one.
             if (modal) self.ui.endModal(window_width, window_height);
@@ -356,6 +366,12 @@ fn start(init: std.process.Init, self_test: bool) !void {
     };
     defer classifier_2d.deinit();
 
+    var descent = DescentView.init(allocator, renderer) catch |err| switch (err) {
+        error.SdlFailed => return sdlFailure("Could not create a texture"),
+        else => |e| return e,
+    };
+    defer descent.deinit();
+
     var app: App = .{
         .renderer = renderer,
         .ui = &ui,
@@ -367,6 +383,7 @@ fn start(init: std.process.Init, self_test: bool) !void {
         .ideal_digits = &ideal_digits,
         .autoencoder = &autoencoder,
         .classifier_2d = &classifier_2d,
+        .descent = &descent,
         .self_test = self_test,
     };
 
