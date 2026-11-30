@@ -2,7 +2,7 @@ Neural Network in Zig
 =====================
 
 A program for training small neural networks and seeing how they work.
-It recognises handwritten digits and has six tabs to explore. Click the
+It recognises handwritten digits and has seven tabs to explore. Click the
 small "?" next to any heading for an explanation of what you are looking at.
 
 

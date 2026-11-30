@@ -4,16 +4,7 @@
 const std = @import("std");
 const c = @import("sdl");
 
-pub const Color = struct {
-    r: u8,
-    g: u8,
-    b: u8,
-    a: u8 = 255,
-
-    pub fn rgb(hex: u24) Color {
-        return .{ .r = @truncate(hex >> 16), .g = @truncate(hex >> 8), .b = @truncate(hex) };
-    }
-};
+pub const Color = @import("color.zig").Color;
 
 pub const theme = struct {
     pub const background = Color.rgb(0x15171c);
@@ -39,6 +30,8 @@ pub const theme = struct {
     /// The two classes of the 2D classifier, and negative / positive weights.
     pub const class_a = Color.rgb(0x3d8bfd);
     pub const class_b = Color.rgb(0xf0843c);
+    /// The arrow showing the next training step on a loss surface.
+    pub const step = Color.rgb(0xff3d7f);
 };
 
 pub const Rect = struct {
@@ -305,6 +298,60 @@ pub const Ui = struct {
     pub fn line(self: *Ui, x0: i32, y0: i32, x1: i32, y1: i32, color: Color) void {
         self.setColor(color);
         _ = c.SDL_RenderDrawLine(self.renderer, x0, y0, x1, y1);
+    }
+
+    /// The dark underside of a line, which keeps it visible on any
+    /// background. Draw the undersides of all pieces of a line first, then
+    /// their tops with `lineTop`, so that no piece covers another.
+    pub fn lineUnderside(self: *Ui, x0: i32, y0: i32, x1: i32, y1: i32) void {
+        const offsets = [_][2]i32{ .{ -1, 0 }, .{ 1, 0 }, .{ 0, -1 }, .{ 0, 2 }, .{ -1, 1 }, .{ 1, 1 } };
+        for (offsets) |offset| {
+            self.line(x0 + offset[0], y0 + offset[1], x1 + offset[0], y1 + offset[1], theme.background);
+        }
+    }
+
+    /// The colored top of a line whose underside was drawn with `lineUnderside`.
+    pub fn lineTop(self: *Ui, x0: i32, y0: i32, x1: i32, y1: i32, color: Color) void {
+        self.line(x0, y0, x1, y1, color);
+        self.line(x0, y0 + 1, x1, y1 + 1, color);
+    }
+
+    /// Draws an outlined arrow from `from` along (dx, dy), in pixels. An
+    /// arrow too short to see is drawn longer and a very long one shorter;
+    /// returns the factor by which its length was changed (1 if not at all,
+    /// and also if there is nothing to draw).
+    pub fn arrow(self: *Ui, from: [2]i32, dx_in: f32, dy_in: f32, color: Color) f32 {
+        var dx = dx_in;
+        var dy = dy_in;
+        const length = @sqrt(dx * dx + dy * dy);
+        if (!(length > 1e-9) or !std.math.isFinite(length)) return 1.0;
+
+        const min_length = 26.0;
+        const max_length = 150.0;
+        const shown = std.math.clamp(length, min_length, max_length);
+        const factor = shown / length;
+        dx *= factor;
+        dy *= factor;
+        const tip = [2]i32{ from[0] + @as(i32, @intFromFloat(dx)), from[1] + @as(i32, @intFromFloat(dy)) };
+
+        // The head: two short lines swept back from the tip.
+        const head = 10.0;
+        const ux = dx / shown;
+        const uy = dy / shown;
+        const cos: f32 = 0.88;
+        const sin: f32 = 0.47;
+        var barbs: [2][2]i32 = undefined;
+        for ([_]f32{ sin, -sin }, &barbs) |side, *barb| {
+            const bx = -(ux * cos - uy * side) * head;
+            const by = -(ux * side + uy * cos) * head;
+            barb.* = .{ tip[0] + @as(i32, @intFromFloat(bx)), tip[1] + @as(i32, @intFromFloat(by)) };
+        }
+
+        self.lineUnderside(from[0], from[1], tip[0], tip[1]);
+        for (barbs) |barb| self.lineUnderside(tip[0], tip[1], barb[0], barb[1]);
+        self.lineTop(from[0], from[1], tip[0], tip[1], color);
+        for (barbs) |barb| self.lineTop(tip[0], tip[1], barb[0], barb[1], color);
+        return factor;
     }
 
     /// A filled rectangle with a one pixel border.

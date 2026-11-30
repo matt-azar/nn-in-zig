@@ -429,11 +429,69 @@ pub const loss_surface: HelpTopic = .{
                 "Step length is the full length of the step in weight space. The arrow shows only the part of the step that lies within the slice; the percentage says how large that part is. The rest points in directions the picture cannot show, so the arrow can look as if it does not head straight downhill.",
                 "When the step is too short to see, the arrow is drawn longer and the factor is shown below the map.",
                 "A region of low loss is called a minimum or a valley. Gradient descent uses only the local slope, so it moves downhill from wherever it starts and can end in different valleys from different starting weights.",
+                "The Descent tab shows gradient descent on models with only two weights, where the whole surface can be drawn and not just a slice.",
             },
             .links = &.{
                 .{ .label = "Li et al.: Visualizing the Loss Landscape of Neural Nets", .url = "https://arxiv.org/abs/1712.09913" },
                 .{ .label = "Wikipedia: Gradient descent", .url = "https://en.wikipedia.org/wiki/Gradient_descent" },
                 .{ .label = "Wikipedia: Contour line", .url = "https://en.wikipedia.org/wiki/Contour_line" },
+            },
+        },
+    },
+};
+
+pub const descent: HelpTopic = .{
+    .title = "Gradient descent",
+    .pages = &.{
+        .{
+            .heading = "The method",
+            .paragraphs = &.{
+                "Training a model means finding weights that make its loss small. The loss is a number that measures how far the model's predictions are from the data. It depends on the weights, so it can be written as a function L(w).",
+                "The models on this tab have exactly two weights, w1 and w2. That makes L(w1, w2) a surface: each point on the ground is one pair of weights, and the height above it is the loss with those weights. Training looks for the lowest point.",
+                "Gradient descent finds it step by step. The gradient ∇L(w) is the direction in which the loss rises fastest at the current weights. Each step moves the weights a short way in the opposite direction:",
+                "w ← w − η · ∇L(w)",
+                "η (eta) is the learning rate. The step is long where the surface is steep and short where it is flat, and it is zero where the surface is level, such as at the bottom of a valley.",
+                "Networks are trained the same way, with thousands or millions of weights in place of two. The surface then cannot be drawn, but the rule for a step is unchanged.",
+            },
+            .links = &.{
+                .{ .label = "3Blue1Brown: Gradient descent, how neural networks learn", .url = "https://www.3blue1brown.com/lessons/gradient-descent/" },
+                .{ .label = "Wikipedia: Gradient descent", .url = "https://en.wikipedia.org/wiki/Gradient_descent" },
+            },
+        },
+        .{
+            .heading = "Reading the two views",
+            .paragraphs = &.{
+                "Both views show the same surface. On the left it is seen from above as a contour map: w1 runs to the right and w2 upwards, and each line joins weights with equal loss. On the right it is drawn in three dimensions. Drag it to turn it.",
+                "Colors run from blue and green for low loss, through yellow and brown, to pale for high loss. The height is the loss on a compressed (logarithmic) scale, so that the floor of a valley is not flattened by the much larger losses at the edges.",
+                "The ball, and the filled square on the map, mark the current weights. The hollow square is where descent started and the white line is the path taken since. The arrow is the next step. On the map it crosses the contour lines at right angles, because that is the direction of steepest descent.",
+                "Step takes one step. Start takes steps continuously (Space does the same). Reset returns to the start. Click or drag on the map to start from somewhere else.",
+            },
+        },
+        .{
+            .heading = "The three surfaces",
+            .paragraphs = &.{
+                "Bowl. A straight line y = w1 · x + w2 is fitted to points whose x values are spread around zero. w1 is the slope of the line and w2 its height. The loss is the mean squared error. Its surface is a bowl with one minimum, and descent goes almost straight to it.",
+                "Ravine. The same line is fitted to points whose x values lie between 0.5 and 2.5. Now a steeper line can be made to fit almost as well by lowering it, so there is a long, narrow valley of weights that fit nearly equally well. The walls are steep and the floor is nearly flat. Descent jumps from wall to wall and moves along the floor slowly. Centering the inputs around zero turns the ravine back into the bowl, which is one reason inputs are normalized before training.",
+                "Saddle. The model is y = w2 · tanh(w1 · x): a network with one hidden neuron. Its surface has two minima that are equally good, because reversing the sign of both weights gives the same predictions. Between them, at the origin, is a saddle point: level ground that is not a minimum. Which minimum descent reaches depends on where it starts, and a start close to the saddle moves away slowly because the gradient there is almost zero.",
+            },
+            .links = &.{
+                .{ .label = "Wikipedia: Saddle point", .url = "https://en.wikipedia.org/wiki/Saddle_point" },
+                .{ .label = "Wikipedia: Feature scaling", .url = "https://en.wikipedia.org/wiki/Feature_scaling" },
+            },
+        },
+        .{
+            .heading = "The learning rate",
+            .paragraphs = &.{
+                "The learning rate decides how far each step goes, and it has to suit the surface.",
+                "Too small, and descent is slow: try 0.01 on the bowl.",
+                "Larger, and a step can cross the bottom of the valley and land on the opposite slope. Descent then zigzags. Try 0.9 on the bowl.",
+                "Too large, and each step lands higher than the last. The loss grows without limit: descent has diverged. Try 1.1 on the bowl.",
+                "The limit is set by the steepest direction of the surface. In the ravine the steep walls force a small learning rate, which is then far too small for the flat floor. This is the main weakness of plain gradient descent. Methods such as momentum and Adam were developed to deal with it.",
+                "The learning rate can be changed while descent runs.",
+            },
+            .links = &.{
+                .{ .label = "Distill: Why Momentum Really Works", .url = "https://distill.pub/2017/momentum/" },
+                .{ .label = "Wikipedia: Learning rate", .url = "https://en.wikipedia.org/wiki/Learning_rate" },
             },
         },
     },

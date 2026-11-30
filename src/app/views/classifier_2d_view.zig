@@ -8,6 +8,7 @@ const Session = classifier_2d.Session;
 const loss_surface_mod = @import("../loss_surface.zig");
 const LossSurface = loss_surface_mod.LossSurface;
 const help = @import("../help.zig");
+const relief = @import("../relief.zig");
 const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
@@ -405,47 +406,12 @@ pub const Classifier2dView = struct {
         ui.helpIcon(right_x + 384, 531, &help.boundary);
     }
 
-    /// Number of height bands on the contour map. A contour line is drawn
-    /// between neighbouring bands, and every fourth line is drawn stronger.
-    const contour_bands = 20;
-    const index_contour_every = 4;
-    const step_color = Color.rgb(0xff3d7f);
+    const step_color = theme.step;
 
-    /// The colors of a relief map, from low to high: water, lowland green,
-    /// yellow, brown, and pale rock at the top.
-    fn surfaceColor(t: f32) Color {
-        const stops = [_]Color{
-            Color.rgb(0x1d4e6b), Color.rgb(0x2f7f6a), Color.rgb(0x7fa65a),
-            Color.rgb(0xd6c477), Color.rgb(0xb5814b), Color.rgb(0xe9e2d3),
-        };
-        const position = std.math.clamp(t, 0.0, 1.0) * @as(f32, stops.len - 1);
-        const index: usize = @min(@as(usize, @intFromFloat(position)), stops.len - 2);
-        const blend = position - @as(f32, @floatFromInt(index));
-        const a = stops[index];
-        const b = stops[index + 1];
-        return .{
-            .r = @intFromFloat(@as(f32, @floatFromInt(a.r)) + (@as(f32, @floatFromInt(b.r)) - @as(f32, @floatFromInt(a.r))) * blend),
-            .g = @intFromFloat(@as(f32, @floatFromInt(a.g)) + (@as(f32, @floatFromInt(b.g)) - @as(f32, @floatFromInt(a.g))) * blend),
-            .b = @intFromFloat(@as(f32, @floatFromInt(a.b)) + (@as(f32, @floatFromInt(b.b)) - @as(f32, @floatFromInt(a.b))) * blend),
-        };
-    }
-
-    fn scaled(color: Color, factor: f32) u32 {
-        const r: u32 = @intFromFloat(std.math.clamp(@as(f32, @floatFromInt(color.r)) * factor, 0.0, 255.0));
-        const g: u32 = @intFromFloat(std.math.clamp(@as(f32, @floatFromInt(color.g)) * factor, 0.0, 255.0));
-        const b: u32 = @intFromFloat(std.math.clamp(@as(f32, @floatFromInt(color.b)) * factor, 0.0, 255.0));
-        return 0xFF000000 | (r << 16) | (g << 8) | b;
-    }
-
-    /// Draws the loss as a contour map: the height is the logarithm of the
-    /// loss, colored in bands like a relief map, with a line wherever the
-    /// band changes and shading as if lit from the upper left.
+    /// Draws the loss as a contour map. The height is the logarithm of the
+    /// loss, since losses span orders of magnitude.
     fn renderSurface(self: *Classifier2dView, surface: *const LossSurface) void {
         const res = loss_surface_mod.resolution;
-        const width: usize = @intCast(plot_rect.w);
-        const height: usize = @intCast(plot_rect.h);
-
-        // Heights from 0 (lowest loss on the slice) to 1 (highest).
         const bounds = surface.range();
         self.surface_range = .{ .min = bounds.min, .max = bounds.max };
         const low = @log(@max(bounds.min, 1e-6));
@@ -453,54 +419,14 @@ pub const Classifier2dView = struct {
         var heights: [res * res]f32 = undefined;
         for (surface.values, &heights) |value, *h| h.* = (@log(@max(value, 1e-6)) - low) / (high - low);
 
-        // First pass: the band and the shaded color of every pixel, from the
-        // grid of heights by bilinear interpolation.
-        const cells: f32 = res - 1;
-        for (0..height) |py| {
-            const gy = @as(f32, @floatFromInt(py)) * cells / @as(f32, @floatFromInt(height - 1));
-            const row: usize = @min(@as(usize, @intFromFloat(gy)), res - 2);
-            const fy = gy - @as(f32, @floatFromInt(row));
-            for (0..width) |px| {
-                const gx = @as(f32, @floatFromInt(px)) * cells / @as(f32, @floatFromInt(width - 1));
-                const column: usize = @min(@as(usize, @intFromFloat(gx)), res - 2);
-                const fx = gx - @as(f32, @floatFromInt(column));
-
-                const h00 = heights[row * res + column];
-                const h10 = heights[row * res + column + 1];
-                const h01 = heights[(row + 1) * res + column];
-                const h11 = heights[(row + 1) * res + column + 1];
-                const top = h00 + (h10 - h00) * fx;
-                const bottom = h01 + (h11 - h01) * fx;
-                const h = top + (bottom - top) * fy;
-
-                // Slopes that rise towards the lower right face the light.
-                const slope_x = (h10 - h00) * (1.0 - fy) + (h11 - h01) * fy;
-                const slope_y = bottom - top;
-                const light = std.math.clamp(1.0 + 2.2 * (slope_x + slope_y), 0.72, 1.22);
-
-                const band: u8 = @intFromFloat(@min(h * contour_bands, contour_bands - 1));
-                const index = py * width + px;
-                self.surface_bands[index] = band;
-                const band_height = (@as(f32, @floatFromInt(band)) + 0.5) / contour_bands;
-                self.surface_pixels[index] = scaled(surfaceColor(band_height), light);
-            }
-        }
-
-        // Second pass: darken the pixels where the band changes.
-        for (0..height) |py| {
-            for (0..width) |px| {
-                const index = py * width + px;
-                const band = self.surface_bands[index];
-                const right = if (px + 1 < width) self.surface_bands[index + 1] else band;
-                const below = if (py + 1 < height) self.surface_bands[index + width] else band;
-                if (band == right and band == below) continue;
-                const upper = @max(band, @max(right, below));
-                const strength: f32 = if (upper % index_contour_every == 0) 0.38 else 0.68;
-                const pixel = self.surface_pixels[index];
-                const color: Color = .{ .r = @truncate(pixel >> 16), .g = @truncate(pixel >> 8), .b = @truncate(pixel) };
-                self.surface_pixels[index] = scaled(color, strength);
-            }
-        }
+        relief.renderContours(
+            &heights,
+            res,
+            self.surface_pixels,
+            self.surface_bands,
+            @intCast(plot_rect.w),
+            @intCast(plot_rect.h),
+        );
         _ = c.SDL_UpdateTexture(self.surface_texture, null, self.surface_pixels.ptr, plot_rect.w * @sizeOf(u32));
     }
 
@@ -514,60 +440,12 @@ pub const Classifier2dView = struct {
         };
     }
 
-    /// The dark underside of a line, which keeps it visible on any
-    /// background. Draw the undersides of all pieces of a line first, then
-    /// their tops with `lineTop`, so that no piece covers another.
-    fn lineUnderside(ui: *Ui, x0: i32, y0: i32, x1: i32, y1: i32) void {
-        const offsets = [_][2]i32{ .{ -1, 0 }, .{ 1, 0 }, .{ 0, -1 }, .{ 0, 2 }, .{ -1, 1 }, .{ 1, 1 } };
-        for (offsets) |offset| {
-            ui.line(x0 + offset[0], y0 + offset[1], x1 + offset[0], y1 + offset[1], theme.background);
-        }
-    }
-
-    fn lineTop(ui: *Ui, x0: i32, y0: i32, x1: i32, y1: i32, color: Color) void {
-        ui.line(x0, y0, x1, y1, color);
-        ui.line(x0, y0 + 1, x1, y1 + 1, color);
-    }
-
     /// Draws the predicted next step as an arrow from the current weights.
     /// Returns how many times it was enlarged to be visible (1 if not).
     fn drawStepArrow(ui: *Ui, from: [2]i32, next: loss_surface_mod.Step) f32 {
         const pixels_per_u = @as(f32, @floatFromInt(plot_rect.w - 1)) / (loss_surface_mod.u_max - loss_surface_mod.u_min);
         const pixels_per_v = @as(f32, @floatFromInt(plot_rect.h - 1)) / (loss_surface_mod.v_max - loss_surface_mod.v_min);
-        var dx = next.u * pixels_per_u;
-        var dy = -next.v * pixels_per_v;
-        const length = @sqrt(dx * dx + dy * dy);
-        if (!(length > 1e-9) or !std.math.isFinite(length)) return 1.0;
-
-        // A step too short to see is drawn longer, and a very long one is
-        // cut off; the caption says by how much.
-        const min_length = 26.0;
-        const max_length = 150.0;
-        const shown = std.math.clamp(length, min_length, max_length);
-        const factor = shown / length;
-        dx *= factor;
-        dy *= factor;
-
-        const tip = [2]i32{ from[0] + @as(i32, @intFromFloat(dx)), from[1] + @as(i32, @intFromFloat(dy)) };
-
-        // The head: two short lines swept back from the tip.
-        const head = 10.0;
-        const ux = dx / shown;
-        const uy = dy / shown;
-        const cos: f32 = 0.88;
-        const sin: f32 = 0.47;
-        var barbs: [2][2]i32 = undefined;
-        for ([_]f32{ sin, -sin }, &barbs) |side, *barb| {
-            const bx = -(ux * cos - uy * side) * head;
-            const by = -(ux * side + uy * cos) * head;
-            barb.* = .{ tip[0] + @as(i32, @intFromFloat(bx)), tip[1] + @as(i32, @intFromFloat(by)) };
-        }
-
-        lineUnderside(ui, from[0], from[1], tip[0], tip[1]);
-        for (barbs) |barb| lineUnderside(ui, tip[0], tip[1], barb[0], barb[1]);
-        lineTop(ui, from[0], from[1], tip[0], tip[1], step_color);
-        for (barbs) |barb| lineTop(ui, tip[0], tip[1], barb[0], barb[1], step_color);
-        return factor;
+        return ui.arrow(from, next.u * pixels_per_u, -next.v * pixels_per_v, step_color);
     }
 
     fn drawSurface(self: *Classifier2dView, ui: *Ui) void {
@@ -599,9 +477,9 @@ pub const Classifier2dView = struct {
                 const pixel = surfacePixel(surface.pathPoint(i));
                 if (previous) |from| {
                     if (top) {
-                        lineTop(ui, from[0], from[1], pixel[0], pixel[1], theme.text);
+                        ui.lineTop(from[0], from[1], pixel[0], pixel[1], theme.text);
                     } else {
-                        lineUnderside(ui, from[0], from[1], pixel[0], pixel[1]);
+                        ui.lineUnderside(from[0], from[1], pixel[0], pixel[1]);
                     }
                 }
                 previous = pixel;
@@ -621,10 +499,10 @@ pub const Classifier2dView = struct {
 
         // Height scale: the bands of the map, from lowest to highest loss.
         const ramp: Rect = .{ .x = right_x + 70, .y = 534, .w = 200, .h = 12 };
-        const band_width = @divTrunc(ramp.w, contour_bands);
-        for (0..contour_bands) |band| {
-            const t = (@as(f32, @floatFromInt(band)) + 0.5) / contour_bands;
-            ui.fillRect(.{ .x = ramp.x + @as(i32, @intCast(band)) * band_width, .y = ramp.y, .w = band_width, .h = ramp.h }, surfaceColor(t));
+        const band_width = @divTrunc(ramp.w, relief.bands);
+        for (0..relief.bands) |band| {
+            const t = (@as(f32, @floatFromInt(band)) + 0.5) / relief.bands;
+            ui.fillRect(.{ .x = ramp.x + @as(i32, @intCast(band)) * band_width, .y = ramp.y, .w = band_width, .h = ramp.h }, relief.color(t));
         }
         ui.text(right_x, 532, std.fmt.bufPrint(&buffer, "loss {d:.3}", .{self.surface_range.min}) catch "", .small, theme.text_dim);
         ui.text(ramp.x + ramp.w + 8, 532, std.fmt.bufPrint(&buffer, "{d:.3}", .{self.surface_range.max}) catch "", .small, theme.text_dim);

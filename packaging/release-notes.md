@@ -12,4 +12,4 @@ Needs 64-bit Windows 10 or 11.
 
 ## What it is
 
-A program for training small neural networks and seeing how they work. It recognises handwritten digits and has six tabs to explore; click the small `?` next to any heading for an explanation.
+A program for training small neural networks and seeing how they work. It recognises handwritten digits and has seven tabs to explore; click the small `?` next to any heading for an explanation.
