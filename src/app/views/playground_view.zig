@@ -299,7 +299,7 @@ pub const PlaygroundView = struct {
         const label_color = if (editable) theme.text else theme.text_disabled;
         ui.labelWithHelp(left_x, 184, "Hidden layers", .body, label_color, &help.playground_layers);
         ui.textField(id(.hidden), hidden_field_rect, &self.hidden_field, .list, editable);
-        ui.text(left_x, 228, "Activation", .body, label_color);
+        ui.labelWithHelp(left_x, 228, "Activation", .body, label_color, &help.activation);
         if (ui.button(id(.activation), activation_rect, self.activation.label(), .secondary, editable)) {
             self.activation = self.activation.next();
         }

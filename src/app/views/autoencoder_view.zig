@@ -452,7 +452,7 @@ pub const AutoencoderView = struct {
         ui.textField(id(.encoder), encoder_field_rect, &self.encoder_field, .list, !running);
         ui.text(left_x, 184, "Code size", .body, label_color);
         ui.textField(id(.code), code_field_rect, &self.code_field, .integer, !running);
-        ui.text(left_x, 228, "Activation", .body, label_color);
+        ui.labelWithHelp(left_x, 228, "Activation", .body, label_color, &help.activation);
         if (ui.button(id(.activation), activation_rect, self.activation.label(), .secondary, !running)) {
             self.activation = self.activation.next();
         }

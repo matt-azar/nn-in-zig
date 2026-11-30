@@ -234,7 +234,7 @@ pub const DigitsView = struct {
         const label_color = if (running) theme.text_disabled else theme.text;
         ui.labelWithHelp(left_x, 140, "Hidden layers", .body, label_color, &help.hidden_layers);
         ui.textField(id(.hidden), hidden_field_rect, &self.hidden_field, .list, !running);
-        ui.text(left_x, 184, "Activation", .body, label_color);
+        ui.labelWithHelp(left_x, 184, "Activation", .body, label_color, &help.activation);
         if (ui.button(id(.activation), activation_rect, self.activation.label(), .secondary, !running)) {
             self.activation = self.activation.next();
         }

@@ -85,6 +85,81 @@ pub const hidden_layers: HelpTopic = .{
     },
 };
 
+pub const activation: HelpTopic = .{
+    .title = "Activation functions",
+    .pages = &.{
+        .{
+            .heading = "What an activation function is",
+            .paragraphs = &.{
+                "Each neuron first computes a weighted sum of its inputs plus a bias, z. It then applies the activation function f to get its output:",
+                "a = f(z)",
+                "Without f, or with a linear f, any stack of layers reduces to a single linear function, however many layers there are. The network could then only fit straight-line relationships. A nonlinear f is what makes additional layers useful.",
+                "Training also depends on the derivative f′(z). Backpropagation multiplies the gradient by f′(z) at every layer it passes back through. If f′(z) is close to 0 for most inputs, the gradient shrinks layer by layer and the early layers barely learn. This is the vanishing gradient problem, and it is the main reason some functions work better than others.",
+                "The setting here applies to every hidden layer. The output layer always uses softmax.",
+            },
+            .links = &.{
+                .{ .label = "Wikipedia: Activation function", .url = "https://en.wikipedia.org/wiki/Activation_function" },
+                .{ .label = "Wikipedia: Vanishing gradient problem", .url = "https://en.wikipedia.org/wiki/Vanishing_gradient_problem" },
+            },
+        },
+        .{
+            .heading = "ReLU (rectified linear unit)",
+            .paragraphs = &.{
+                "f(z) = max(0, z)",
+                "f′(z) = 1 if z > 0, otherwise 0",
+                "Passes positive values through unchanged and replaces negative values with 0.",
+                "The default choice in most networks today. It was proposed for deep networks around 2010 and became standard after the image classifier AlexNet used it in 2012.",
+                "Why it works: for positive inputs the derivative is exactly 1, so gradients pass back through many layers without shrinking. It is also cheap to compute, and it makes many outputs exactly 0, which the Activations tab shows as black cells.",
+                "Weakness: a neuron whose input is negative for every training example outputs 0 everywhere and has a gradient of 0, so it never changes again. This is called a dead neuron or the dying ReLU problem. A large learning rate makes it more likely.",
+            },
+            .links = &.{
+                .{ .label = "Wikipedia: Rectifier (neural networks)", .url = "https://en.wikipedia.org/wiki/Rectifier_(neural_networks)" },
+            },
+        },
+        .{
+            .heading = "Leaky ReLU",
+            .paragraphs = &.{
+                "f(z) = z if z > 0, otherwise αz        (here α = 0.01)",
+                "f′(z) = 1 if z > 0, otherwise α",
+                "Like ReLU, but negative inputs are multiplied by a small slope α instead of being set to 0.",
+                "Introduced in 2013 to fix dead neurons: because the derivative is never 0, a neuron with negative input still receives a small gradient and can recover.",
+                "In practice its results are usually close to those of ReLU. It is used where dead neurons are a known problem, and it is common in generative adversarial networks.",
+            },
+            .links = &.{
+                .{ .label = "Wikipedia: Rectifier (neural networks)", .url = "https://en.wikipedia.org/wiki/Rectifier_(neural_networks)" },
+            },
+        },
+        .{
+            .heading = "Sigmoid (logistic function)",
+            .paragraphs = &.{
+                "σ(z) = 1 / (1 + e^(−z))",
+                "σ′(z) = σ(z) · (1 − σ(z)) ≤ 1/4",
+                "An S-shaped curve that maps any number to a value between 0 and 1.",
+                "Historical role: the standard activation from the 1980s, when backpropagation became widely used, until about 2010. It is a smooth version of the on/off step function of the earliest artificial neurons, and smoothness is what gradient descent needs.",
+                "Why it is no longer used in hidden layers: its derivative is at most 1/4 and is close to 0 when |z| is large (the neuron saturates). Gradients therefore shrink quickly from layer to layer. Its outputs are also all positive rather than centred on 0, which slows gradient descent.",
+                "Where it is still used: in output layers that must produce a probability between 0 and 1, such as the pixels of this program's autoencoder, and inside recurrent networks such as the LSTM.",
+            },
+            .links = &.{
+                .{ .label = "Wikipedia: Sigmoid function", .url = "https://en.wikipedia.org/wiki/Sigmoid_function" },
+            },
+        },
+        .{
+            .heading = "Tanh (hyperbolic tangent)",
+            .paragraphs = &.{
+                "tanh(z) = (e^z − e^(−z)) / (e^z + e^(−z))",
+                "tanh′(z) = 1 − tanh²(z) ≤ 1",
+                "A rescaled sigmoid: tanh(z) = 2σ(2z) − 1. It maps any number to a value between −1 and 1.",
+                "Historical role: the recommended replacement for the sigmoid in the 1990s and 2000s. Its outputs are centred on 0 and its derivative reaches 1, so networks using it train faster than with the sigmoid.",
+                "It still saturates for large |z|, so deep networks using it also suffer from vanishing gradients. ReLU replaced it in most feed-forward networks.",
+                "Where it is still used: in recurrent networks such as the LSTM, and where an output limited to a fixed range is wanted. The code layer of this program's autoencoder uses it for that reason.",
+            },
+            .links = &.{
+                .{ .label = "Wikipedia: Hyperbolic functions", .url = "https://en.wikipedia.org/wiki/Hyperbolic_functions" },
+            },
+        },
+    },
+};
+
 pub const playground_layers: HelpTopic = .{
     .title = "Hidden layers",
     .pages = &.{
