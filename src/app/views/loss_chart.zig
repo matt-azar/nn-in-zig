@@ -65,4 +65,16 @@ pub fn draw(ui: *Ui, chart_rect: Rect, trainer: *const Trainer) void {
     const latest_text = std.fmt.bufPrint(&buffer, "latest {d:.4}", .{latest}) catch "";
     ui.textRight(chart_rect.x + chart_rect.w - 10, chart_rect.y + 8, latest_text, .small, theme.text);
     ui.textRight(chart_rect.x + chart_rect.w - 10, chart_rect.y + 26, "log scale", .small, theme.text_dim);
+
+    // The learning rate now, or at the end of the run: shows the schedule at work.
+    const rate = trainer.current_rate.load(.acquire);
+    const rate_text = std.fmt.bufPrint(&buffer, "rate {d:.[1]}", .{ rate, significantDecimals(rate) }) catch "";
+    ui.textRight(chart_rect.x + chart_rect.w - 10, chart_rect.y + 44, rate_text, .small, theme.text_dim);
+}
+
+/// The number of decimals that shows three significant digits of `value`.
+fn significantDecimals(value: f32) usize {
+    if (!(value > 0.0) or !std.math.isFinite(value)) return 0;
+    const magnitude = @floor(@log10(value));
+    return @intFromFloat(std.math.clamp(2.0 - magnitude, 0.0, 12.0));
 }

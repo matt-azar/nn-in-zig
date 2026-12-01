@@ -69,7 +69,7 @@ Each section has a small `?` next to its heading. Clicking it opens an explanati
 -   Links under "Further reading" open in your web browser.
 -   Press `Esc` or click outside the popup to close it.
 
-To add or change the explanations, edit `src/app/help.zig`. The comment at the top of that file shows the format; adding a page is a matter of adding one more block to a topic.
+To add or change the explanations, edit `src/app/help.zig`. The comment at the top of that file shows the format; adding a page is a matter of adding one more block to a topic. Equations are written in a small subset of TeX (`e^{−z}`, `w_1`, `\frac{a}{b}`) and drawn with real superscripts, subscripts and fractions.
 
 ### Digits
 
@@ -82,6 +82,13 @@ To add or change the explanations, edit `src/app/help.zig`. The comment at the t
     -   Convolution and pooling layers must come before the fully connected ones. A good small convolutional network is `c8, p, c16, p, 64`: it reaches about 98% after three epochs, where `32, 64` reaches about 97% after ten, but each epoch takes roughly thirty times as long.
 -   **Activation** cycles through ReLU, Leaky ReLU, Sigmoid and Tanh, and applies to every fully connected and convolution layer.
 -   Set the number of epochs (1 to 100) and the learning rate, then click **Train new model**. Click a field or press `Tab` to edit it.
+-   **Rate schedule** chooses how the learning rate changes during training. The button steps through the schedules; the field beside it holds the number a schedule takes.
+    -   **Constant**: the rate never changes.
+    -   **Exponential** (the default): the rate is multiplied by the factor γ after every epoch. γ is `0.9` unless you change it.
+    -   **Inverse time**: after `e` epochs the rate is the starting rate divided by `1 + k·e`.
+    -   **Cosine**: the rate follows half a cosine wave from the starting rate down to zero at the end of the run.
+    -   **On plateau**: the rate is multiplied by γ (`0.5` unless you change it) whenever the training loss stops falling. In one eight-epoch run of the default network this reached 96.9% where a constant rate reached 96.5%.
+    -   The loss chart shows the rate in use, so the schedule can be watched at work.
 -   Training runs in the background. A progress bar and a live loss curve show how it is going, and **Cancel** stops it and keeps the previous model.
 -   When training finishes, the accuracy on the 10,000 test images is shown and the model is saved to `mnist.model` in the project root, overwriting the previous one. (Model files are not tracked by git.)
 -   **Load saved model** reads that file back, including its layer sizes. It is also loaded automatically at startup. If there is no `mnist.model` yet, the pre-trained `mnist_model.bin` that comes with the repository is used instead.
@@ -115,7 +122,7 @@ The results rarely look like digits to a person, even though the model is nearly
 An autoencoder is trained to reproduce its input through a narrow middle layer, the code. Its first half (the encoder) compresses a digit to a few numbers; its second half (the decoder) rebuilds the digit from them.
 
 -   **Encoder layers** is a list of layer sizes, e.g. `128, 32`. The decoder is the same list in reverse. **Code size** is the number of values in the middle.
--   Click **Train autoencoder**. Training runs in the background as on the Digits tab, and the result is saved to `autoencoder.model`, which is loaded automatically at startup.
+-   Click **Train autoencoder**. The **Rate schedule** works as on the Digits tab. Training runs in the background as it does there, and the result is saved to `autoencoder.model`, which is loaded automatically at startup.
 -   With a code size of 2, the **code space** on the right shows 1,500 test digits as dots, each placed at its two code values and colored by digit. Similar digits end up near each other, although nothing told the network which digit is which. The map updates live while training.
 -   Point at the map to decode that position into an image: moving the pointer morphs one digit into another.
 -   Below the map are ten test digits and what the autoencoder rebuilds from their codes. Two numbers are not much, so the results are blurry and some digits get confused; a larger code size (try 8) rebuilds them better, but has no map.
@@ -168,6 +175,7 @@ The source is split into a library and an application. The library parts have no
     -   `main.zig`: startup, the tab bar and the main loop.
     -   `model_session.zig`: the MNIST model shared by the tabs.
     -   `trainer.zig`: MNIST training, testing and model loading on a background thread.
+    -   `schedule.zig`: the learning rate schedules.
     -   `autoencoder.zig`: building autoencoders and running their two halves.
     -   `classifier_2d.zig`: training on the point sets of the 2D Classifier tab.
     -   `loss_surface.zig`: the loss surface of a 2D classifier network.
@@ -177,6 +185,7 @@ The source is split into a library and an application. The library parts have no
     -   `drawing.zig`: the digit being drawn, shared by the tabs that show it.
     -   `canvas.zig`, `preprocess.zig`: the drawing canvas and the centering of drawn digits.
     -   `ui.zig`: a small widget layer (buttons, text fields, tabs) on top of SDL2.
+    -   `rich_text.zig`: typesetting of the equations in the help popups.
     -   `help.zig`: the text of the help popups.
     -   `views/`: one file per tab, and the drawing code that tabs share.
     -   `sdl.h`: the SDL2 headers that the build translates to Zig.

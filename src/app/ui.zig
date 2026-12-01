@@ -5,6 +5,7 @@ const std = @import("std");
 const c = @import("sdl");
 
 pub const Color = @import("color.zig").Color;
+const rich_text = @import("rich_text.zig");
 
 pub const theme = struct {
     pub const background = Color.rgb(0x15171c);
@@ -53,8 +54,15 @@ pub const Rect = struct {
     }
 };
 
-pub const FontSize = enum(u2) { small, body, heading, display };
-const font_pixel_sizes = [_]c_int{ 13, 16, 22, 34 };
+/// A typeface at a size. The last three are for mathematics; see `rich_text`.
+pub const Font = enum(u3) { small, body, heading, display, script, body_italic, script_italic };
+const font_count = std.enums.values(Font).len;
+const font_pixel_sizes = [font_count]c_int{ 13, 16, 22, 34, 12, 16, 12 };
+const font_is_italic = [font_count]bool{ false, false, false, false, false, true, true };
+
+/// How far the ink of ordinary text reaches above and below the baseline.
+/// Less than the height of a line, which leaves room for accents.
+const Ink = struct { ascent: i32, descent: i32 };
 
 pub const ButtonKind = enum { primary, secondary, danger };
 
@@ -101,6 +109,7 @@ pub const HelpPage = struct {
     /// Shown under the topic's title; optional.
     heading: ?[]const u8 = null,
     /// Each paragraph is wrapped to the width of the popup.
+    /// It may contain mathematics; see `help.zig` for how that is written.
     paragraphs: []const []const u8,
     links: []const HelpLink = &.{},
 };
@@ -121,7 +130,8 @@ const CachedText = struct {
 
 pub const Ui = struct {
     renderer: *c.SDL_Renderer,
-    fonts: [font_pixel_sizes.len]*c.TTF_Font,
+    fonts: [font_count]*c.TTF_Font,
+    ink: [font_count]Ink,
 
     // Mouse state for the current frame.
     mouse_x: i32 = 0,
@@ -159,18 +169,37 @@ pub const Ui = struct {
     saved_mouse_released: bool = false,
 
     frame: u64 = 0,
-    text_cache: [192]?CachedText = @splat(null),
+    text_cache: [256]?CachedText = @splat(null),
 
     /// Opens the fonts from the TrueType file at `font_path`.
     pub fn init(renderer: *c.SDL_Renderer, font_path: [*:0]const u8) !Ui {
-        var fonts: [font_pixel_sizes.len]*c.TTF_Font = undefined;
-        for (font_pixel_sizes, 0..) |pixel_size, i| {
+        var fonts: [font_count]*c.TTF_Font = undefined;
+        var ink: [font_count]Ink = undefined;
+        for (font_pixel_sizes, font_is_italic, 0..) |pixel_size, italic, i| {
             fonts[i] = c.TTF_OpenFont(font_path, pixel_size) orelse {
                 for (fonts[0..i]) |font| c.TTF_CloseFont(font);
                 return error.FontNotFound;
             };
+            // The font file has no italics of its own, so the upright
+            // letters are slanted.
+            if (italic) c.TTF_SetFontStyle(fonts[i], c.TTF_STYLE_ITALIC);
+            ink[i] = measureInk(fonts[i]);
         }
-        return .{ .renderer = renderer, .fonts = fonts };
+        return .{ .renderer = renderer, .fonts = fonts, .ink = ink };
+    }
+
+    /// Measures the reach of the tallest and deepest common characters.
+    fn measureInk(font: *c.TTF_Font) Ink {
+        var ink: Ink = .{ .ascent = 0, .descent = 0 };
+        for ("(dp") |character| {
+            var min_y: c_int = 0;
+            var max_y: c_int = 0;
+            if (c.TTF_GlyphMetrics(font, character, null, null, &min_y, &max_y, null) != 0) continue;
+            ink.ascent = @max(ink.ascent, max_y);
+            ink.descent = @max(ink.descent, -min_y);
+        }
+        if (ink.ascent == 0) ink = .{ .ascent = c.TTF_FontAscent(font), .descent = -c.TTF_FontDescent(font) };
+        return ink;
     }
 
     pub fn deinit(self: *Ui) void {
@@ -373,10 +402,10 @@ pub const Ui = struct {
 
     // ---- text ----
 
-    fn lookupText(self: *Ui, str: []const u8, size: FontSize) ?CachedText {
+    fn lookupText(self: *Ui, str: []const u8, font: Font) ?CachedText {
         if (str.len == 0) return null;
 
-        var hasher = std.hash.Wyhash.init(@backingInt(size));
+        var hasher = std.hash.Wyhash.init(@backingInt(font));
         hasher.update(str);
         const key = hasher.final();
 
@@ -406,7 +435,7 @@ pub const Ui = struct {
 
         // Rendered in white; the color is applied when drawing.
         const white: c.SDL_Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
-        const surface = c.TTF_RenderUTF8_Blended(self.fonts[@backingInt(size)], &buffer, white) orelse return null;
+        const surface = c.TTF_RenderUTF8_Blended(self.fonts[@backingInt(font)], &buffer, white) orelse return null;
         defer c.SDL_FreeSurface(surface);
         const texture = c.SDL_CreateTextureFromSurface(self.renderer, surface) orelse return null;
 
@@ -422,13 +451,13 @@ pub const Ui = struct {
         return entry;
     }
 
-    pub fn textWidth(self: *Ui, str: []const u8, size: FontSize) i32 {
-        const entry = self.lookupText(str, size) orelse return 0;
+    pub fn textWidth(self: *Ui, str: []const u8, font: Font) i32 {
+        const entry = self.lookupText(str, font) orelse return 0;
         return entry.w;
     }
 
     /// The width of `str` without drawing or caching it.
-    pub fn measure(self: *Ui, str: []const u8, size: FontSize) i32 {
+    pub fn measure(self: *Ui, str: []const u8, font: Font) i32 {
         if (str.len == 0) return 0;
         var buffer: [256]u8 = undefined;
         const n = @min(str.len, buffer.len - 1);
@@ -436,35 +465,59 @@ pub const Ui = struct {
         buffer[n] = 0;
         var width: c_int = 0;
         var height: c_int = 0;
-        if (c.TTF_SizeUTF8(self.fonts[@backingInt(size)], &buffer, &width, &height) != 0) return 0;
+        if (c.TTF_SizeUTF8(self.fonts[@backingInt(font)], &buffer, &width, &height) != 0) return 0;
         return width;
     }
 
-    pub fn textHeight(self: *Ui, size: FontSize) i32 {
-        return c.TTF_FontHeight(self.fonts[@backingInt(size)]);
+    pub fn textHeight(self: *Ui, font: Font) i32 {
+        return c.TTF_FontHeight(self.fonts[@backingInt(font)]);
+    }
+
+    /// The distance from the top of a line of text to its baseline.
+    pub fn fontAscent(self: *const Ui, font: Font) i32 {
+        return c.TTF_FontAscent(self.fonts[@backingInt(font)]);
+    }
+
+    /// The distance from the baseline to the bottom of a line of text.
+    pub fn fontDescent(self: *const Ui, font: Font) i32 {
+        return -c.TTF_FontDescent(self.fonts[@backingInt(font)]);
+    }
+
+    /// How far the ink of ordinary text reaches above the baseline.
+    pub fn inkAscent(self: *const Ui, font: Font) i32 {
+        return self.ink[@backingInt(font)].ascent;
+    }
+
+    /// How far the ink of ordinary text reaches below the baseline.
+    pub fn inkDescent(self: *const Ui, font: Font) i32 {
+        return self.ink[@backingInt(font)].descent;
+    }
+
+    pub fn fontPixelSize(_: *const Ui, font: Font) i32 {
+        return font_pixel_sizes[@backingInt(font)];
     }
 
     /// Draws text with its top-left corner at (x, y).
-    pub fn text(self: *Ui, x: i32, y: i32, str: []const u8, size: FontSize, color: Color) void {
-        const entry = self.lookupText(str, size) orelse return;
+    pub fn text(self: *Ui, x: i32, y: i32, str: []const u8, font: Font, color: Color) void {
+        const entry = self.lookupText(str, font) orelse return;
         _ = c.SDL_SetTextureColorMod(entry.texture, color.r, color.g, color.b);
         var dst: c.SDL_Rect = .{ .x = x, .y = y, .w = entry.w, .h = entry.h };
         _ = c.SDL_RenderCopy(self.renderer, entry.texture, null, &dst);
     }
 
     /// Draws text with its top-right corner at (right, y).
-    pub fn textRight(self: *Ui, right: i32, y: i32, str: []const u8, size: FontSize, color: Color) void {
-        self.text(right - self.textWidth(str, size), y, str, size, color);
+    pub fn textRight(self: *Ui, right: i32, y: i32, str: []const u8, font: Font, color: Color) void {
+        self.text(right - self.textWidth(str, font), y, str, font, color);
     }
 
     /// Draws text centered in `rect`.
-    pub fn textCentered(self: *Ui, rect: Rect, str: []const u8, size: FontSize, color: Color) void {
-        const entry = self.lookupText(str, size) orelse return;
+    pub fn textCentered(self: *Ui, rect: Rect, str: []const u8, font: Font, color: Color) void {
+        const entry = self.lookupText(str, font) orelse return;
         self.text(
             rect.x + @divTrunc(rect.w - entry.w, 2),
             rect.y + @divTrunc(rect.h - entry.h, 2),
             str,
-            size,
+            font,
             color,
         );
     }
@@ -597,10 +650,10 @@ pub const Ui = struct {
     }
 
     /// Draws a label followed by a help icon.
-    pub fn labelWithHelp(self: *Ui, x: i32, y: i32, label: []const u8, size: FontSize, color: Color, topic: *const HelpTopic) void {
-        self.text(x, y, label, size, color);
-        const offset: i32 = if (size == .small) 0 else 2;
-        self.helpIcon(x + self.textWidth(label, size) + 8, y + offset, topic);
+    pub fn labelWithHelp(self: *Ui, x: i32, y: i32, label: []const u8, font: Font, color: Color, topic: *const HelpTopic) void {
+        self.text(x, y, label, font, color);
+        const offset: i32 = if (font == .small) 0 else 2;
+        self.helpIcon(x + self.textWidth(label, font) + 8, y + offset, topic);
     }
 
     /// Whether a popup is open and has the input to itself.
@@ -771,40 +824,70 @@ pub const Ui = struct {
         }
     }
 
+    /// An equation on a line of its own starts this far from the left edge.
+    const help_equation_indent = 28;
+    const help_equation_padding = 3;
+    const help_line_spacing = 3;
+
     /// Lays out `paragraph` in lines of at most `max_width` pixels, drawing
     /// them at (x, y) if `draw_it` is set. Lines that would end below
-    /// `limit` are not drawn. Returns the height used.
+    /// `limit` are not drawn. Returns the height used. `$...$` encloses
+    /// mathematics, and a paragraph that starts with `$$` is one equation.
     fn wrapped(self: *Ui, paragraph: []const u8, max_width: i32, x: i32, y: i32, limit: i32, draw_it: bool) i32 {
-        const size: FontSize = .body;
-        const line_height = self.textHeight(size) + 3;
-        var row: [256]u8 = undefined;
-        var line_len: usize = 0;
-        var height: i32 = 0;
-
-        var words = std.mem.tokenizeScalar(u8, paragraph, ' ');
-        while (words.next()) |word| {
-            // Try the word on the current row.
-            const start = line_len;
-            if (line_len > 0 and line_len < row.len) {
-                row[line_len] = ' ';
-                line_len += 1;
+        if (std.mem.startsWith(u8, paragraph, "$$")) {
+            const equation = std.mem.trim(u8, paragraph[2..], " ");
+            const box = rich_text.math(self, equation, .display, 0, 0, null);
+            const height = box.ascent + box.descent + 2 * help_equation_padding;
+            if (draw_it and y + height <= limit) {
+                _ = rich_text.math(self, equation, .display, x + help_equation_indent, y + help_equation_padding + box.ascent, theme.text);
             }
-            const n = @min(word.len, row.len - line_len);
-            @memcpy(row[line_len..][0..n], word[0..n]);
-            line_len += n;
-
-            if (start > 0 and self.measure(row[0..line_len], size) > max_width) {
-                // It does not fit: finish the row without it and start a new one.
-                if (draw_it and y + height + line_height <= limit) self.text(x, y + height, row[0..start], size, theme.text);
-                height += line_height;
-                const m = @min(word.len, row.len);
-                @memcpy(row[0..m], word[0..m]);
-                line_len = m;
-            }
+            return height;
         }
-        if (line_len > 0) {
-            if (draw_it and y + height + line_height <= limit) self.text(x, y + height, row[0..line_len], size, theme.text);
-            height += line_height;
+
+        var height: i32 = 0;
+        // The line being filled is `paragraph[line_start..line_end]`.
+        var line_start: usize = 0;
+        var line_end: usize = 0;
+        var position: usize = 0;
+        while (nextWord(paragraph, &position)) |word| {
+            if (line_end > line_start and rich_text.line(self, paragraph[line_start..word.end], 0, 0, null).w > max_width) {
+                // The word does not fit: finish the line without it.
+                height += self.wrappedLine(paragraph[line_start..line_end], x, y + height, limit, draw_it);
+                line_start = word.start;
+            } else if (line_end == line_start) {
+                line_start = word.start;
+            }
+            line_end = word.end;
+        }
+        if (line_end > line_start) height += self.wrappedLine(paragraph[line_start..line_end], x, y + height, limit, draw_it);
+        return height;
+    }
+
+    /// The next word of `paragraph` at or after `position.*`. Words are
+    /// separated by spaces, except that mathematics is never split.
+    fn nextWord(paragraph: []const u8, position: *usize) ?struct { start: usize, end: usize } {
+        var start = position.*;
+        while (start < paragraph.len and paragraph[start] == ' ') start += 1;
+        if (start == paragraph.len) return null;
+        var end = start;
+        var in_math = false;
+        while (end < paragraph.len and (in_math or paragraph[end] != ' ')) : (end += 1) {
+            if (paragraph[end] == '$') in_math = !in_math;
+        }
+        position.* = end;
+        return .{ .start = start, .end = end };
+    }
+
+    /// Draws one line of a paragraph with its top at `y`, if `draw_it` is
+    /// set and it ends above `limit`. Returns its height, which is more than
+    /// that of plain text if it holds tall mathematics.
+    fn wrappedLine(self: *Ui, content: []const u8, x: i32, y: i32, limit: i32, draw_it: bool) i32 {
+        const box = rich_text.line(self, content, 0, 0, null);
+        const extra_above = box.ascent - self.fontAscent(.body);
+        const extra_below = box.descent - self.fontDescent(.body);
+        const height = self.textHeight(.body) + help_line_spacing + extra_above + extra_below;
+        if (draw_it and y + height <= limit) {
+            _ = rich_text.line(self, content, x, y + extra_above + self.fontAscent(.body), theme.text);
         }
         return height;
     }

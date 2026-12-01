@@ -9,6 +9,7 @@ const drawing_mod = @import("../drawing.zig");
 const Drawing = drawing_mod.Drawing;
 const trainer_mod = @import("../trainer.zig");
 const loss_chart = @import("loss_chart.zig");
+const schedule_control = @import("schedule_control.zig");
 const session_mod = @import("../model_session.zig");
 const ModelSession = session_mod.ModelSession;
 const help = @import("../help.zig");
@@ -31,17 +32,27 @@ const left_w = left_card.w - 40;
 const right_x = right_card.x + 20;
 const field_x = left_x + 150;
 
-const hidden_field_rect: Rect = .{ .x = field_x, .y = 132, .w = 250, .h = 34 };
-const activation_rect: Rect = .{ .x = field_x, .y = 176, .w = 160, .h = 34 };
-const epochs_field_rect: Rect = .{ .x = field_x, .y = 220, .w = 80, .h = 34 };
-const epochs_minus_rect: Rect = .{ .x = field_x + 88, .y = 220, .w = 34, .h = 34 };
-const epochs_plus_rect: Rect = .{ .x = field_x + 126, .y = 220, .w = 34, .h = 34 };
-const rate_field_rect: Rect = .{ .x = field_x, .y = 264, .w = 160, .h = 34 };
-const train_button_rect: Rect = .{ .x = left_x, .y = 314, .w = 194, .h = 42 };
-const load_button_rect: Rect = .{ .x = left_x + 206, .y = 314, .w = 194, .h = 42 };
-const progress_rect: Rect = .{ .x = left_x, .y = 314, .w = 290, .h = 42 };
-const cancel_button_rect: Rect = .{ .x = left_x + 300, .y = 314, .w = 100, .h = 42 };
-const chart_rect: Rect = .{ .x = left_x, .y = 394, .w = left_w, .h = 130 };
+/// The settings, one per row.
+const row_step = 40;
+const hidden_y = 132;
+const activation_y = hidden_y + row_step;
+const epochs_y = activation_y + row_step;
+const rate_y = epochs_y + row_step;
+const schedule_y = rate_y + row_step;
+/// A label sits this far below the top of its row.
+const label_offset = 8;
+
+const hidden_field_rect: Rect = .{ .x = field_x, .y = hidden_y, .w = 250, .h = 34 };
+const activation_rect: Rect = .{ .x = field_x, .y = activation_y, .w = 160, .h = 34 };
+const epochs_field_rect: Rect = .{ .x = field_x, .y = epochs_y, .w = 80, .h = 34 };
+const epochs_minus_rect: Rect = .{ .x = field_x + 88, .y = epochs_y, .w = 34, .h = 34 };
+const epochs_plus_rect: Rect = .{ .x = field_x + 126, .y = epochs_y, .w = 34, .h = 34 };
+const rate_field_rect: Rect = .{ .x = field_x, .y = rate_y, .w = 160, .h = 34 };
+const train_button_rect: Rect = .{ .x = left_x, .y = 338, .w = 194, .h = 42 };
+const load_button_rect: Rect = .{ .x = left_x + 206, .y = 338, .w = 194, .h = 42 };
+const progress_rect: Rect = .{ .x = left_x, .y = 338, .w = 290, .h = 42 };
+const cancel_button_rect: Rect = .{ .x = left_x + 300, .y = 338, .w = 100, .h = 42 };
+const chart_rect: Rect = .{ .x = left_x, .y = 414, .w = left_w, .h = 110 };
 
 const canvas_size = 280;
 const canvas_rect: Rect = .{ .x = right_x, .y = 112, .w = canvas_size, .h = canvas_size };
@@ -51,7 +62,7 @@ const bars_top = 442;
 const bar_row_height = 20;
 
 /// Widget identifiers.
-const Id = enum(u32) { hidden = 1, activation, epochs, epochs_minus, epochs_plus, rate, train, load, cancel, clear };
+const Id = enum(u32) { hidden = 1, activation, epochs, epochs_minus, epochs_plus, rate, train, load, cancel, clear, schedule, schedule_number };
 
 fn id(widget: Id) u32 {
     return @backingInt(widget);
@@ -73,6 +84,7 @@ pub const DigitsView = struct {
     activation: nn.Activation = .relu,
     epochs_field: ui_mod.TextField = .init(default_epochs),
     rate_field: ui_mod.TextField = .init(default_learning_rate),
+    schedule: schedule_control.ScheduleControl = .{},
 
     have_prediction: bool = false,
     probabilities: [trainer_mod.output_size]f32 = @splat(0),
@@ -118,10 +130,15 @@ pub const DigitsView = struct {
             self.setMessage(.warning, "Learning rate must be greater than 0 and at most 1.", .{});
             return;
         }
+        const schedule = self.schedule.schedule() orelse {
+            self.setMessage(.warning, "{s}", .{self.schedule.requirement()});
+            return;
+        };
         self.session.trainer.startTraining(.{
             .hidden = hidden,
             .epochs = epochs,
             .learning_rate = learning_rate,
+            .schedule = schedule,
             .seed = self.seed_prng.random().int(u64),
         }) catch |err| {
             switch (err) {
@@ -232,18 +249,20 @@ pub const DigitsView = struct {
 
         // Settings.
         const label_color = if (running) theme.text_disabled else theme.text;
-        ui.labelWithHelp(left_x, 140, "Hidden layers", .body, label_color, &help.hidden_layers);
+        ui.labelWithHelp(left_x, hidden_y + label_offset, "Hidden layers", .body, label_color, &help.hidden_layers);
         ui.textField(id(.hidden), hidden_field_rect, &self.hidden_field, .list, !running);
-        ui.labelWithHelp(left_x, 184, "Activation", .body, label_color, &help.activation);
+        ui.labelWithHelp(left_x, activation_y + label_offset, "Activation", .body, label_color, &help.activation);
         if (ui.button(id(.activation), activation_rect, self.activation.label(), .secondary, !running)) {
             self.activation = self.activation.next();
         }
-        ui.text(left_x, 228, "Epochs", .body, label_color);
+        ui.text(left_x, epochs_y + label_offset, "Epochs", .body, label_color);
         ui.textField(id(.epochs), epochs_field_rect, &self.epochs_field, .integer, !running);
         if (ui.button(id(.epochs_minus), epochs_minus_rect, "-", .secondary, !running)) self.stepEpochs(-1);
         if (ui.button(id(.epochs_plus), epochs_plus_rect, "+", .secondary, !running)) self.stepEpochs(1);
-        ui.text(left_x, 272, "Learning rate", .body, label_color);
+        ui.text(left_x, rate_y + label_offset, "Learning rate", .body, label_color);
         ui.textField(id(.rate), rate_field_rect, &self.rate_field, .decimal, !running);
+        ui.labelWithHelp(left_x, schedule_y + label_offset, "Rate schedule", .body, label_color, &help.schedule);
+        self.schedule.draw(ui, id(.schedule), id(.schedule_number), field_x, schedule_y, !running);
 
         // Actions, or progress while something is running.
         if (running) {
@@ -269,7 +288,7 @@ pub const DigitsView = struct {
             if (ui.button(id(.load), load_button_rect, "Load saved model", .secondary, true)) self.startLoading(true);
         }
 
-        ui.labelWithHelp(left_x, 372, "Training loss", .small, theme.text_dim, &help.loss);
+        ui.labelWithHelp(left_x, 392, "Training loss", .small, theme.text_dim, &help.loss);
         loss_chart.draw(ui, chart_rect, self.session.trainer);
 
         // Accuracy.

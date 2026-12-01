@@ -5,6 +5,8 @@ const Io = std.Io;
 const nn = @import("nn");
 const Network = nn.Network;
 const mnist_loader = @import("data").mnist;
+const schedule_mod = @import("schedule.zig");
+pub const Schedule = schedule_mod.Schedule;
 
 const Atomic = std.atomic.Value;
 
@@ -20,8 +22,6 @@ pub const input_shape: nn.Shape = .{ .channels = 1, .height = mnist_loader.image
 pub const output_size = mnist_loader.num_classes;
 
 pub const max_epochs = 100;
-/// The learning rate is multiplied by this after every epoch.
-pub const learning_rate_decay = 0.9;
 /// One point of the loss curve is recorded per this many training samples.
 pub const samples_per_loss_point = 1000;
 pub const max_loss_points = 8192;
@@ -47,7 +47,10 @@ pub const Phase = enum(u8) { loading, training, evaluating, saving };
 pub const Settings = struct {
     hidden: []const nn.LayerSpec,
     epochs: u32,
+    /// The learning rate at the start of training.
     learning_rate: f32,
+    /// How the learning rate changes during training.
+    schedule: Schedule = .default,
     seed: u64,
 };
 
@@ -119,7 +122,11 @@ pub const Trainer = struct {
 
     /// Total number of epochs of the current training run.
     epochs: u32,
+    /// The learning rate at the start of the current training run.
     learning_rate: f32,
+    schedule: Schedule,
+    /// The learning rate in use now, or last used.
+    current_rate: Atomic(f32),
     /// Zero-based index of the epoch in progress.
     epoch: Atomic(u32),
     /// Number of samples processed in the epoch in progress.
@@ -166,6 +173,8 @@ pub const Trainer = struct {
             .cancel_requested = .init(false),
             .epochs = 0,
             .learning_rate = 0,
+            .schedule = .default,
+            .current_rate = .init(0),
             .epoch = .init(0),
             .sample = .init(0),
             .loss_points = @splat(.init(0)),
@@ -199,6 +208,7 @@ pub const Trainer = struct {
     pub fn startTraining(self: *Trainer, settings: Settings) !void {
         std.debug.assert(self.thread == null);
         std.debug.assert(settings.epochs >= 1 and settings.epochs <= max_epochs);
+        std.debug.assert(settings.schedule.valid());
 
         var net = try Network.initConfig(self.allocator, .{
             .input_shape = input_shape,
@@ -217,6 +227,8 @@ pub const Trainer = struct {
         self.reset(.train);
         self.epochs = settings.epochs;
         self.learning_rate = settings.learning_rate;
+        self.schedule = settings.schedule;
+        self.current_rate.store(settings.learning_rate, .release);
         self.phase.store(.training, .release);
         self.loss_count.store(0, .release);
         self.thread = std.Thread.spawn(.{}, trainMain, .{ self, settings.seed }) catch |err| {
@@ -348,7 +360,7 @@ pub const Trainer = struct {
         defer self.allocator.free(order);
         for (order, 0..) |*o, i| o.* = @intCast(i);
 
-        var learning_rate = self.learning_rate;
+        var rate: schedule_mod.Rate = .init(self.schedule, self.learning_rate);
         var input: [input_size]f32 = undefined;
 
         for (0..self.epochs) |epoch| {
@@ -359,19 +371,25 @@ pub const Trainer = struct {
             var block_loss: f64 = 0.0;
             var block_samples: usize = 0;
             for (order, 0..) |sample, i| {
+                const learning_rate = rate.at(.{
+                    .epoch = @intCast(epoch),
+                    .epochs = self.epochs,
+                    .sample = i,
+                    .samples_per_epoch = order.len,
+                });
                 nn.normalize(images.get(sample), &input);
                 net.forward(&input, dropout_rate, .Training);
-                switch (self.task) {
-                    .classify => {
-                        block_loss += net.cost(labels[sample]);
-                        net.backpropagate(&input, labels[sample], learning_rate);
-                    },
+                const loss = switch (self.task) {
+                    .classify => net.cost(labels[sample]),
                     // The target is the input itself. The loss is reported per pixel.
-                    .autoencode => {
-                        block_loss += net.costTarget(&input) / input_size;
-                        net.backpropagateTarget(&input, &input, learning_rate);
-                    },
+                    .autoencode => net.costTarget(&input) / input_size,
+                };
+                switch (self.task) {
+                    .classify => net.backpropagate(&input, labels[sample], learning_rate),
+                    .autoencode => net.backpropagateTarget(&input, &input, learning_rate),
                 }
+                rate.observe(loss);
+                block_loss += loss;
                 block_samples += 1;
 
                 if (block_samples == samples_per_loss_point or i == order.len - 1) {
@@ -379,11 +397,11 @@ pub const Trainer = struct {
                     block_loss = 0.0;
                     block_samples = 0;
                     self.sample.store(@intCast(i + 1), .release);
+                    self.current_rate.store(learning_rate, .release);
                     self.snapshot.publishIfRequested(net);
                     if (self.cancelled()) return self.finish(.cancelled);
                 }
             }
-            learning_rate *= learning_rate_decay;
         }
 
         self.phase.store(.evaluating, .release);
@@ -668,6 +686,63 @@ test "the old text model is imported when there is no new one" {
     try testing.expectEqual(Status.succeeded, trainer.wait());
     try testing.expect(trainer.loaded_legacy);
     try testing.expect(trainer.accuracy > 95.0);
+}
+
+test "training follows the learning rate schedule" {
+    const data = try TestData.load();
+    defer data.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const trainer = try testing.allocator.create(Trainer);
+    defer testing.allocator.destroy(trainer);
+    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(3000, 500), .classify);
+    defer trainer.deinit();
+
+    const rate: f32 = 1.6e-3;
+    const cases = [_]struct { schedule: Schedule, final_rate: f32 }{
+        .{ .schedule = .constant, .final_rate = rate },
+        .{ .schedule = .{ .exponential = 0.5 }, .final_rate = rate * 0.25 },
+        .{ .schedule = .{ .inverse_time = 1.5 }, .final_rate = rate / 4.0 },
+        .{ .schedule = .cosine, .final_rate = 0.0 },
+    };
+    for (cases) |case| {
+        try trainer.startTraining(.{
+            .hidden = &test_hidden,
+            .epochs = 3,
+            .learning_rate = rate,
+            .schedule = case.schedule,
+            .seed = 5,
+        });
+        try testing.expectEqual(Status.succeeded, trainer.wait());
+        try testing.expectApproxEqAbs(case.final_rate, trainer.current_rate.load(.acquire), 1e-6);
+    }
+}
+
+test "the plateau schedule lowers the rate when the loss does not fall" {
+    const data = try TestData.load();
+    defer data.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const trainer = try testing.allocator.create(Trainer);
+    defer testing.allocator.destroy(trainer);
+    // Two averages per epoch.
+    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(2 * schedule_mod.plateau_window, 500), .classify);
+    defer trainer.deinit();
+
+    // With a rate so small that the weights barely move, the loss stays
+    // where it is.
+    const tiny_rate: f32 = 1e-9;
+    try trainer.startTraining(.{
+        .hidden = &test_hidden,
+        .epochs = 3,
+        .learning_rate = tiny_rate,
+        .schedule = .{ .plateau = 0.5 },
+        .seed = 5,
+    });
+    try testing.expectEqual(Status.succeeded, trainer.wait());
+    try testing.expect(trainer.current_rate.load(.acquire) <= tiny_rate * 0.5);
 }
 
 test "training can be cancelled and saves nothing" {

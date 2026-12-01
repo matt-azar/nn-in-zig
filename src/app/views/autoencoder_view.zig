@@ -11,6 +11,7 @@ const autoencoder = @import("../autoencoder.zig");
 const trainer_mod = @import("../trainer.zig");
 const Trainer = trainer_mod.Trainer;
 const loss_chart = @import("loss_chart.zig");
+const schedule_control = @import("schedule_control.zig");
 const help = @import("../help.zig");
 const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
@@ -50,16 +51,27 @@ const left_w = left_card.w - 40;
 const right_x = right_card.x + 20;
 const field_x = left_x + 150;
 
-const encoder_field_rect: Rect = .{ .x = field_x, .y = 132, .w = 250, .h = 34 };
-const code_field_rect: Rect = .{ .x = field_x, .y = 176, .w = 80, .h = 34 };
-const activation_rect: Rect = .{ .x = field_x, .y = 220, .w = 160, .h = 34 };
-const epochs_field_rect: Rect = .{ .x = field_x, .y = 264, .w = 80, .h = 34 };
-const rate_field_rect: Rect = .{ .x = field_x, .y = 308, .w = 160, .h = 34 };
-const train_button_rect: Rect = .{ .x = left_x, .y = 358, .w = 194, .h = 42 };
-const load_button_rect: Rect = .{ .x = left_x + 206, .y = 358, .w = 194, .h = 42 };
-const progress_rect: Rect = .{ .x = left_x, .y = 358, .w = 290, .h = 42 };
-const cancel_button_rect: Rect = .{ .x = left_x + 300, .y = 358, .w = 100, .h = 42 };
-const chart_rect: Rect = .{ .x = left_x, .y = 438, .w = left_w, .h = 110 };
+/// The settings, one per row.
+const row_step = 40;
+const encoder_y = 132;
+const code_y = encoder_y + row_step;
+const activation_y = code_y + row_step;
+const epochs_y = activation_y + row_step;
+const rate_y = epochs_y + row_step;
+const schedule_y = rate_y + row_step;
+/// A label sits this far below the top of its row.
+const label_offset = 8;
+
+const encoder_field_rect: Rect = .{ .x = field_x, .y = encoder_y, .w = 250, .h = 34 };
+const code_field_rect: Rect = .{ .x = field_x, .y = code_y, .w = 80, .h = 34 };
+const activation_rect: Rect = .{ .x = field_x, .y = activation_y, .w = 160, .h = 34 };
+const epochs_field_rect: Rect = .{ .x = field_x, .y = epochs_y, .w = 80, .h = 34 };
+const rate_field_rect: Rect = .{ .x = field_x, .y = rate_y, .w = 160, .h = 34 };
+const train_button_rect: Rect = .{ .x = left_x, .y = 376, .w = 194, .h = 42 };
+const load_button_rect: Rect = .{ .x = left_x + 206, .y = 376, .w = 194, .h = 42 };
+const progress_rect: Rect = .{ .x = left_x, .y = 376, .w = 290, .h = 42 };
+const cancel_button_rect: Rect = .{ .x = left_x + 300, .y = 376, .w = 100, .h = 42 };
+const chart_rect: Rect = .{ .x = left_x, .y = 450, .w = left_w, .h = 98 };
 
 const map_rect: Rect = .{ .x = right_x, .y = 108, .w = 340, .h = 340 };
 const generated_rect: Rect = .{ .x = right_x, .y = 480, .w = 84, .h = 84 };
@@ -70,7 +82,7 @@ const originals_y = 480;
 const rebuilt_y = 536;
 
 /// Widget identifiers; kept apart from those of the other tabs.
-const Id = enum(u32) { encoder = 70, code, activation, epochs, rate, train, load, cancel };
+const Id = enum(u32) { encoder = 70, code, activation, epochs, rate, train, load, cancel, schedule, schedule_number };
 
 fn id(widget: Id) u32 {
     return @backingInt(widget);
@@ -100,6 +112,7 @@ pub const AutoencoderView = struct {
     activation: nn.Activation = .relu,
     epochs_field: ui_mod.TextField = .init(default_epochs),
     rate_field: ui_mod.TextField = .init(default_learning_rate),
+    schedule: schedule_control.ScheduleControl = .{},
 
     /// The codes of the first `map_points` test digits, valid when the code
     /// size is 2 and `have_map` is set.
@@ -260,10 +273,15 @@ pub const AutoencoderView = struct {
             self.setMessage(.warning, "Learning rate must be greater than 0 and at most 1.", .{});
             return;
         }
+        const schedule = self.schedule.schedule() orelse {
+            self.setMessage(.warning, "{s}", .{self.schedule.requirement()});
+            return;
+        };
         self.trainer.startTraining(.{
             .hidden = hidden,
             .epochs = epochs,
             .learning_rate = learning_rate,
+            .schedule = schedule,
             .seed = self.seed_prng.random().int(u64),
         }) catch |err| {
             self.setMessage(.failure, "Could not start training: {s}", .{@errorName(err)});
@@ -448,18 +466,20 @@ pub const AutoencoderView = struct {
 
         // Settings.
         const label_color = if (running) theme.text_disabled else theme.text;
-        ui.text(left_x, 140, "Encoder layers", .body, label_color);
+        ui.text(left_x, encoder_y + label_offset, "Encoder layers", .body, label_color);
         ui.textField(id(.encoder), encoder_field_rect, &self.encoder_field, .list, !running);
-        ui.text(left_x, 184, "Code size", .body, label_color);
+        ui.text(left_x, code_y + label_offset, "Code size", .body, label_color);
         ui.textField(id(.code), code_field_rect, &self.code_field, .integer, !running);
-        ui.labelWithHelp(left_x, 228, "Activation", .body, label_color, &help.activation);
+        ui.labelWithHelp(left_x, activation_y + label_offset, "Activation", .body, label_color, &help.activation);
         if (ui.button(id(.activation), activation_rect, self.activation.label(), .secondary, !running)) {
             self.activation = self.activation.next();
         }
-        ui.text(left_x, 272, "Epochs", .body, label_color);
+        ui.text(left_x, epochs_y + label_offset, "Epochs", .body, label_color);
         ui.textField(id(.epochs), epochs_field_rect, &self.epochs_field, .integer, !running);
-        ui.text(left_x, 316, "Learning rate", .body, label_color);
+        ui.text(left_x, rate_y + label_offset, "Learning rate", .body, label_color);
         ui.textField(id(.rate), rate_field_rect, &self.rate_field, .decimal, !running);
+        ui.labelWithHelp(left_x, schedule_y + label_offset, "Rate schedule", .body, label_color, &help.schedule);
+        self.schedule.draw(ui, id(.schedule), id(.schedule_number), field_x, schedule_y, !running);
 
         // Actions, or progress while something is running.
         if (running) {
@@ -485,7 +505,7 @@ pub const AutoencoderView = struct {
             if (ui.button(id(.load), load_button_rect, "Load saved", .secondary, true)) self.startLoading();
         }
 
-        ui.labelWithHelp(left_x, 416, "Training loss per pixel", .small, theme.text_dim, &help.loss);
+        ui.labelWithHelp(left_x, 428, "Training loss per pixel", .small, theme.text_dim, &help.loss);
         loss_chart.draw(ui, chart_rect, self.trainer);
 
         ui.text(left_x, 564, "Test loss per pixel", .small, theme.text_dim);

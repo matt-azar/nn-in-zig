@@ -29,6 +29,16 @@
 //! - To add a page, add another `.{ ... },` to `.pages`. The popup shows
 //!   "Page 1 of 2" and Previous / Next buttons by itself.
 //! - Paragraphs are wrapped automatically; write each as one string.
+//! - Mathematics within a paragraph goes between dollar signs, and a
+//!   paragraph that starts with `$$` is an equation on a line of its own:
+//!
+//!       "The neuron applies $f$ to $z$:",
+//!       "$$ σ(z) = \\frac{1}{1 + e^{−z}}",
+//!
+//!   `^` and `_` make the next character, or a group in braces, a
+//!   superscript or subscript, and `\\frac{a}{b}` is a fraction. Single
+//!   letters are set in italics as variables; words and names such as tanh
+//!   stay upright. `rich_text.zig` has the details.
 //! - A page holds about 22 lines of text (links count as lines). If a page
 //!   is too long, the popup says so and cuts off the rest: split the page.
 //! - To give a new section its own help, add a topic here and call
@@ -50,7 +60,8 @@ pub const model: HelpTopic = .{
             .paragraphs = &.{
                 "Epochs: the number of passes over the whole training set.",
                 "Learning rate: controls the size of each gradient descent step. A higher rate lets the loss converge faster but risks overshooting the minimum.",
-                "Activation: a function applied to the output of each neuron. Without one, any stack of layers would behave like a single layer. ReLU, which outputs max(0, x), is the usual choice.",
+                "Rate schedule: how the learning rate is lowered as training goes on. It has its own help.",
+                "Activation: a function applied to the output of each neuron. Without one, any stack of layers would behave like a single layer. ReLU, which outputs $max(0, x)$, is the usual choice.",
                 "Test accuracy: the share of 10,000 images not used in training that the model classifies correctly. It estimates how well the model does on digits it has not seen.",
             },
             .links = &.{
@@ -59,6 +70,54 @@ pub const model: HelpTopic = .{
                 .{ .label = "Michael Nielsen: Using neural nets to recognize handwritten digits", .url = "http://neuralnetworksanddeeplearning.com/chap1.html" },
                 .{ .label = "Wikipedia: Backpropagation", .url = "https://en.wikipedia.org/wiki/Backpropagation" },
                 .{ .label = "Wikipedia: MNIST database", .url = "https://en.wikipedia.org/wiki/MNIST_database" },
+            },
+        },
+    },
+};
+
+pub const schedule: HelpTopic = .{
+    .title = "Learning rate schedule",
+    .pages = &.{
+        .{
+            .heading = "Why the rate changes",
+            .paragraphs = &.{
+                "The learning rate $η$ is the size of each step of gradient descent. The best size is not the same throughout training.",
+                "At the start the weights are far from good ones, and large steps cover the distance quickly. Near the end, large steps jump back and forth across the bottom of the valley without settling into it. A schedule starts with the learning rate you entered, $η_0$, and lowers it as training goes on.",
+                "The button steps through five schedules. Three of them take a number, entered in the field beside the button.",
+                "Under the loss curve, rate shows the learning rate in use, so the schedule can be watched at work.",
+                "Constant. The rate never changes:",
+                "$$ η = η_0",
+                "This is the simplest choice, and the right one for comparing learning rates with each other.",
+            },
+        },
+        .{
+            .heading = "Schedules that follow the clock",
+            .paragraphs = &.{
+                "These depend only on how far training has come.",
+                "Exponential. After every epoch the rate is multiplied by the decay factor $γ$, which is greater than 0 and at most 1. After $e$ epochs:",
+                "$$ η = η_0 γ^e",
+                "With $γ = 0.9$, the default, the rate falls by a tenth per epoch. A smaller $γ$ lowers it faster, and $γ = 1$ leaves it constant.",
+                "Inverse time. The rate is divided by a number that grows steadily, at a pace set by $k$:",
+                "$$ η = \\frac{η_0}{1 + k e}",
+                "It falls quickly at first and ever more slowly later, so it never gets as close to 0 as the exponential schedule does.",
+                "Cosine. The rate follows half a cosine wave from $η_0$ down to 0. $t$ is the number of images seen so far and $T$ the number in the whole run:",
+                "$$ η = \\frac{η_0}{2} (1 + cos(π t / T))",
+                "It falls fastest in the middle of the run and levels off at the end. It changes after every image, not once per epoch.",
+            },
+        },
+        .{
+            .heading = "A schedule that follows the loss",
+            .paragraphs = &.{
+                "On plateau. The rate stays where it is for as long as the loss keeps falling, and is lowered when the descent levels off. The other schedules lower the rate whether or not that helps. This one reacts to what training is doing.",
+                "How it works here: the loss is averaged over every 20,000 training images. An average counts as progress if it is at least 1% below the lowest average so far. After two averages in a row without progress, the rate is multiplied by the factor $γ$, which is 0.5 unless you change it.",
+                "The averages are noisy, because each is taken over different images, so the rate is sometimes lowered a little early.",
+                "Optimizers such as AdaGrad, RMSProp and Adam go further. They keep a separate rate for every weight and set it from the sizes of that weight's recent gradients. This program uses plain gradient descent, with one rate for all weights.",
+            },
+            .links = &.{
+                .{ .label = "Wikipedia: Learning rate", .url = "https://en.wikipedia.org/wiki/Learning_rate" },
+                .{ .label = "Stanford CS231n: Annealing the learning rate", .url = "https://cs231n.github.io/neural-networks-3/#anneal" },
+                .{ .label = "Loshchilov and Hutter: SGDR, stochastic gradient descent with warm restarts", .url = "https://arxiv.org/abs/1608.03983" },
+                .{ .label = "Wikipedia: Stochastic gradient descent (adaptive methods)", .url = "https://en.wikipedia.org/wiki/Stochastic_gradient_descent" },
             },
         },
     },
@@ -91,10 +150,10 @@ pub const activation: HelpTopic = .{
         .{
             .heading = "What an activation function is",
             .paragraphs = &.{
-                "Each neuron first computes a weighted sum of its inputs plus a bias, z. It then applies the activation function f to get its output:",
-                "a = f(z)",
-                "Without f, or with a linear f, any stack of layers reduces to a single linear function, however many layers there are. The network could then only fit straight-line relationships. A nonlinear f is what makes additional layers useful.",
-                "Training also depends on the derivative f′(z). Backpropagation multiplies the gradient by f′(z) at every layer it passes back through. If f′(z) is close to 0 for most inputs, the gradient shrinks layer by layer and the early layers barely learn. This is the vanishing gradient problem, and it is the main reason some functions work better than others.",
+                "Each neuron first computes a weighted sum of its inputs plus a bias, $z$. It then applies the activation function $f$ to get its output:",
+                "$$ a = f(z)",
+                "Without $f$, or with a linear $f$, any stack of layers reduces to a single linear function, however many layers there are. The network could then only fit straight-line relationships. A nonlinear $f$ is what makes additional layers useful.",
+                "Training also depends on the derivative $f′(z)$. Backpropagation multiplies the gradient by $f′(z)$ at every layer it passes back through. If $f′(z)$ is close to 0 for most inputs, the gradient shrinks layer by layer and the early layers barely learn. This is the vanishing gradient problem, and it is the main reason some functions work better than others.",
                 "The setting here applies to every hidden layer. The output layer always uses softmax.",
             },
             .links = &.{
@@ -105,8 +164,8 @@ pub const activation: HelpTopic = .{
         .{
             .heading = "ReLU (rectified linear unit)",
             .paragraphs = &.{
-                "f(z) = max(0, z)",
-                "f′(z) = 1 if z > 0, otherwise 0",
+                "$$ f(z) = max(0, z)",
+                "$$ f′(z) = 1 if z > 0, otherwise 0",
                 "Passes positive values through unchanged and replaces negative values with 0.",
                 "The default choice in most networks today. It was proposed for deep networks around 2010 and became standard after the image classifier AlexNet used it in 2012.",
                 "Why it works: for positive inputs the derivative is exactly 1, so gradients pass back through many layers without shrinking. It is also cheap to compute, and it makes many outputs exactly 0, which the Activations tab shows as black cells.",
@@ -119,9 +178,9 @@ pub const activation: HelpTopic = .{
         .{
             .heading = "Leaky ReLU",
             .paragraphs = &.{
-                "f(z) = z if z > 0, otherwise αz        (here α = 0.01)",
-                "f′(z) = 1 if z > 0, otherwise α",
-                "Like ReLU, but negative inputs are multiplied by a small slope α instead of being set to 0.",
+                "$$ f(z) = z if z > 0, otherwise αz        (here α = 0.01)",
+                "$$ f′(z) = 1 if z > 0, otherwise α",
+                "Like ReLU, but negative inputs are multiplied by a small slope $α$ instead of being set to 0.",
                 "Introduced in 2013 to fix dead neurons: because the derivative is never 0, a neuron with negative input still receives a small gradient and can recover.",
                 "In practice its results are usually close to those of ReLU. It is used where dead neurons are a known problem, and it is common in generative adversarial networks.",
             },
@@ -132,11 +191,11 @@ pub const activation: HelpTopic = .{
         .{
             .heading = "Sigmoid (logistic function)",
             .paragraphs = &.{
-                "σ(z) = 1 / (1 + e^(−z))",
-                "σ′(z) = σ(z) · (1 − σ(z)) ≤ 1/4",
+                "$$ σ(z) = \\frac{1}{1 + e^{−z}}",
+                "$$ σ′(z) = σ(z) (1 − σ(z)) ≤ \\frac{1}{4}",
                 "An S-shaped curve that maps any number to a value between 0 and 1.",
                 "Historical role: the standard activation from the 1980s, when backpropagation became widely used, until about 2010. It is a smooth version of the on/off step function of the earliest artificial neurons, and smoothness is what gradient descent needs.",
-                "Why it is no longer used in hidden layers: its derivative is at most 1/4 and is close to 0 when |z| is large (the neuron saturates). Gradients therefore shrink quickly from layer to layer. Its outputs are also all positive rather than centred on 0, which slows gradient descent.",
+                "Why it is no longer used in hidden layers: its derivative is at most $\\frac{1}{4}$ and is close to 0 when $|z|$ is large (the neuron saturates). Gradients therefore shrink quickly from layer to layer. Its outputs are also all positive rather than centred on 0, which slows gradient descent.",
                 "Where it is still used: in output layers that must produce a probability between 0 and 1, such as the pixels of this program's autoencoder, and inside recurrent networks such as the LSTM.",
             },
             .links = &.{
@@ -146,11 +205,11 @@ pub const activation: HelpTopic = .{
         .{
             .heading = "Tanh (hyperbolic tangent)",
             .paragraphs = &.{
-                "tanh(z) = (e^z − e^(−z)) / (e^z + e^(−z))",
-                "tanh′(z) = 1 − tanh²(z) ≤ 1",
-                "A rescaled sigmoid: tanh(z) = 2σ(2z) − 1. It maps any number to a value between −1 and 1.",
+                "$$ tanh(z) = \\frac{e^z − e^{−z}}{e^z + e^{−z}}",
+                "$$ tanh′(z) = 1 − tanh^2(z) ≤ 1",
+                "A rescaled sigmoid: $tanh(z) = 2σ(2z) − 1$. It maps any number to a value between −1 and 1.",
                 "Historical role: the recommended replacement for the sigmoid in the 1990s and 2000s. Its outputs are centred on 0 and its derivative reaches 1, so networks using it train faster than with the sigmoid.",
-                "It still saturates for large |z|, so deep networks using it also suffer from vanishing gradients. ReLU replaced it in most feed-forward networks.",
+                "It still saturates for large $|z|$, so deep networks using it also suffer from vanishing gradients. ReLU replaced it in most feed-forward networks.",
                 "Where it is still used: in recurrent networks such as the LSTM, and where an output limited to a fixed range is wanted. The code layer of this program's autoencoder uses it for that reason.",
             },
             .links = &.{
@@ -446,11 +505,11 @@ pub const descent: HelpTopic = .{
         .{
             .heading = "The method",
             .paragraphs = &.{
-                "Training a model means finding weights that make its loss small. The loss is a number that measures how far the model's predictions are from the data. It depends on the weights, so it can be written as a function L(w).",
-                "If there are two weights, L(w1, w2) is a surface: each point on the ground is one pair of weights, and the height above it is the loss with those weights. Training looks for the lowest point.",
-                "Gradient descent finds it step by step. The gradient ∇L(w) is the direction in which the loss rises fastest at the current weights. Each step moves the weights a short way in the opposite direction:",
-                "w ← w − η · ∇L(w)",
-                "η (eta) is the learning rate. The step is long where the surface is steep and short where it is flat, and it is zero where the surface is level, such as at the bottom of a valley.",
+                "Training a model means finding weights that make its loss small. The loss is a number that measures how far the model's predictions are from the data. It depends on the weights, so it can be written as a function $L(w)$.",
+                "If there are two weights, $L(w_1, w_2)$ is a surface: each point on the ground is one pair of weights, and the height above it is the loss with those weights. Training looks for the lowest point.",
+                "Gradient descent finds it step by step. The gradient $∇L(w)$ is the direction in which the loss rises fastest at the current weights. Each step moves the weights a short way in the opposite direction:",
+                "$$ w ← w − η ∇L(w)",
+                "$η$ (eta) is the learning rate. The step is long where the surface is steep and short where it is flat, and it is zero where the surface is level, such as at the bottom of a valley.",
                 "Networks are trained the same way, with thousands or millions of weights in place of two. The first row of buttons selects models that really have two weights. The second row selects networks, shown on a slice of their loss surface.",
             },
             .links = &.{
@@ -472,9 +531,9 @@ pub const descent: HelpTopic = .{
             .heading = "Models with two weights",
             .paragraphs = &.{
                 "These three are small enough that the whole loss surface is shown, with nothing left out. The small picture shows the 24 data points and the model's prediction as a line. The loss is the mean squared error: the average squared distance, measured vertically, from the points to the line.",
-                "Bowl. Linear regression: a straight line y = w1 · x + w2 is fitted to points whose x values are spread around zero. w1 is the slope of the line and w2 its height. The surface is a bowl with one minimum, and descent goes almost straight to it.",
-                "Ravine. The same line is fitted to points whose x values lie between 0.5 and 2.5. Now a steeper line can be made to fit almost as well by lowering it, so there is a long, narrow valley of weights that fit nearly equally well. Descent jumps from wall to wall and moves along the floor slowly. Centering the inputs around zero turns the ravine back into the bowl, which is one reason inputs are normalized before training.",
-                "Saddle. The model is y = w2 · tanh(w1 · x): a network with one hidden neuron. Its surface has two minima that are equally good, because reversing the sign of both weights gives the same predictions. Between them, at the origin, is a saddle point: level ground that is not a minimum. Which minimum descent reaches depends on where it starts.",
+                "Bowl. Linear regression: a straight line $y = w_1 x + w_2$ is fitted to points whose $x$ values are spread around zero. $w_1$ is the slope of the line and $w_2$ its height. The surface is a bowl with one minimum, and descent goes almost straight to it.",
+                "Ravine. The same line is fitted to points whose $x$ values lie between 0.5 and 2.5. Now a steeper line can be made to fit almost as well by lowering it, so there is a long, narrow valley of weights that fit nearly equally well. Descent jumps from wall to wall and moves along the floor slowly. Centering the inputs around zero turns the ravine back into the bowl, which is one reason inputs are normalized before training.",
+                "Saddle. The model is $y = w_2 tanh(w_1 x)$: a network with one hidden neuron. Its surface has two minima that are equally good, because reversing the sign of both weights gives the same predictions. Between them, at the origin, is a saddle point: level ground that is not a minimum. Which minimum descent reaches depends on where it starts.",
             },
             .links = &.{
                 .{ .label = "Wikipedia: Linear regression", .url = "https://en.wikipedia.org/wiki/Linear_regression" },
