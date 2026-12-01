@@ -69,7 +69,7 @@ Each section has a small `?` next to its heading. Clicking it opens an explanati
 -   Links under "Further reading" open in your web browser.
 -   Press `Esc` or click outside the popup to close it.
 
-To add or change the explanations, edit `src/app/help.zig`. The comment at the top of that file shows the format; adding a page is a matter of adding one more block to a topic. Equations are written in a small subset of TeX (`e^{−z}`, `w_1`, `\frac{a}{b}`) and drawn with real superscripts, subscripts and fractions.
+To add or change the explanations, edit `src/app/help.zig`. The comment at the top of that file shows the format; adding a page is a matter of adding one more block to a topic. Equations are written in a small subset of TeX (`e^{−z}`, `w_1`, `\frac{a}{b}`, `\nabla`) and drawn with real superscripts, subscripts and fractions. A page that is too long for the window is divided into several automatically, so pages do not have to be measured by hand.
 
 ### Digits
 
@@ -84,7 +84,7 @@ To add or change the explanations, edit `src/app/help.zig`. The comment at the t
 -   Set the number of epochs (1 to 100) and the learning rate, then click **Train new model**. Click a field or press `Tab` to edit it.
 -   **Rate schedule** chooses how the learning rate changes during training. The button steps through the schedules; the field beside it holds the number a schedule takes.
     -   **Constant**: the rate never changes.
-    -   **Exponential** (the default): the rate is multiplied by the factor γ after every epoch. γ is `0.9` unless you change it.
+    -   **Exponential** (the default here): the rate is multiplied by the factor γ after every epoch. γ is `0.9` unless you change it.
     -   **Inverse time**: after `e` epochs the rate is the starting rate divided by `1 + k·e`.
     -   **Cosine**: the rate follows half a cosine wave from the starting rate down to zero at the end of the run.
     -   **On plateau**: the rate is multiplied by γ (`0.5` unless you change it) whenever the training loss stops falling. In one eight-epoch run of the default network this reached 96.9% where a constant rate reached 96.5%.
@@ -136,6 +136,7 @@ A network with two inputs (the x and y of a point) learns to tell two classes of
 -   Pick a dataset: **Spiral**, **Circles** or **XOR**.
 -   Choose the hidden layers (sizes only: the input here is not an image) and the activation, then press **Start** (or `Space`). **Speed** sets how many passes over the points are trained per frame.
 -   **Step** trains for exactly one pass over the points (one epoch) per click, for watching the boundary change a step at a time.
+-   **Rate schedule** works as on the Digits tab, with two differences. It starts out as **Constant**, and because training here has no set length, **Cosine** takes the number of epochs `T` one wave lasts and then starts over from the full rate. The numbers are per epoch of 400 points, so they are gentler: a factor of `0.995`, not `0.9`. The schedule and the learning rate can be changed while training runs; the rate in use is shown under the statistics.
 -   **Reset** starts over with new random weights.
 -   **Surface** switches the right side from the decision boundary to the loss surface: the loss as a function of the weights, on a flat slice through the space of all weights, drawn as a contour map (low loss in blue and green, high loss in brown and pale). The slice is chosen to pass through the weights training started from and the weights now. The white line is the path training took between them, seen from above, and the arrow is the next training step: its direction, and how far it will go. The map is recomputed as training moves on.
 
@@ -156,6 +157,7 @@ The first row of buttons selects models with only two weights, whose whole loss 
 The second row selects real networks: the **Spiral**, **Circles** and **XOR** classifiers of the 2D Classifier tab (354 weights), and a **Digits** network that reads MNIST digits (12,730 weights). A surface over that many weights cannot be drawn, so the program trains the network three times from different random starting weights and shows the loss on the plane that passes through the three results (marked A, B and C). Every place on that surface is a complete set of weights, and its height is the real loss of the network with those weights. **New surface** trains three new networks, so no two surfaces are the same.
 
 -   **Step** takes one step of gradient descent: the weights move against the gradient, by the learning rate times its size. **Start** (or `Space`) takes steps continuously and **Reset** goes back to the start.
+-   **Rate schedule** changes the learning rate from step to step, with the same five choices as on the 2D Classifier tab and the numbers counted per step. **On plateau** is worth trying on the bowl with a learning rate of `1.1`: with a constant rate descent diverges, and with this schedule the rate is halved until it settles.
 -   Click or drag on the map to start from somewhere else.
 -   On a network surface the ball does gradient descent within the plane, using the part of the real gradient (from backpropagation) that lies along it. Real training is not confined to a plane, so this shows the shape of the loss, not the route training took.
 

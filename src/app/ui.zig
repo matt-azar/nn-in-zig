@@ -104,7 +104,8 @@ pub const HelpLink = struct {
     url: []const u8,
 };
 
-/// One page of a help popup.
+/// One page of a help popup. If it is too long for the window it is shown
+/// as several pages, divided between paragraphs.
 pub const HelpPage = struct {
     /// Shown under the topic's title; optional.
     heading: ?[]const u8 = null,
@@ -132,6 +133,8 @@ pub const Ui = struct {
     renderer: *c.SDL_Renderer,
     fonts: [font_count]*c.TTF_Font,
     ink: [font_count]Ink,
+    /// The nabla sign at the size of each font, drawn when first needed.
+    nabla_textures: [font_count]?*c.SDL_Texture = @splat(null),
 
     // Mouse state for the current frame.
     mouse_x: i32 = 0,
@@ -157,7 +160,11 @@ pub const Ui = struct {
     /// The help popup that is open, if any. While it is open it takes all
     /// input; see `beginModal`.
     help: ?*const HelpTopic = null,
+    /// The page shown, and how many there are. A page as written is shown as
+    /// several if it does not fit the window, so the count is only known
+    /// once the popup has been laid out.
     help_page: usize = 0,
+    help_page_count: usize = 1,
     /// Set when a link could not be opened; shown in the popup.
     help_link_failed: bool = false,
     /// The real pointer state, kept while it is hidden from the widgets
@@ -207,6 +214,7 @@ pub const Ui = struct {
             if (slot.*) |entry| c.SDL_DestroyTexture(entry.texture);
             slot.* = null;
         }
+        for (self.nabla_textures) |texture| c.SDL_DestroyTexture(texture);
         for (self.fonts) |font| c.TTF_CloseFont(font);
     }
 
@@ -224,14 +232,14 @@ pub const Ui = struct {
 
     /// Feed every SDL event of the frame through this.
     pub fn handleEvent(self: *Ui, event: *const c.SDL_Event) void {
-        if (self.help) |topic| {
+        if (self.help != null) {
             // The popup has the keyboard to itself. Mouse events are
             // recorded as usual and used by the popup when it is drawn.
             if (event.type == c.SDL_KEYDOWN) {
                 switch (event.key.keysym.sym) {
                     c.SDLK_ESCAPE => self.help = null,
                     c.SDLK_RIGHT, c.SDLK_PAGEDOWN, c.SDLK_SPACE, c.SDLK_RETURN, c.SDLK_KP_ENTER => {
-                        if (self.help_page + 1 < topic.pages.len) self.help_page += 1;
+                        if (self.help_page + 1 < self.help_page_count) self.help_page += 1;
                     },
                     c.SDLK_LEFT, c.SDLK_PAGEUP => {
                         if (self.help_page > 0) self.help_page -= 1;
@@ -505,6 +513,74 @@ pub const Ui = struct {
         _ = c.SDL_RenderCopy(self.renderer, entry.texture, null, &dst);
     }
 
+    /// The width and height of the nabla sign that goes with `font`.
+    fn nablaSize(font: Font) struct { w: i32, h: i32 } {
+        const pixel_size: f32 = @floatFromInt(font_pixel_sizes[@backingInt(font)]);
+        return .{ .w = @intFromFloat(@round(pixel_size * 0.78)), .h = @intFromFloat(@round(pixel_size * 0.73)) };
+    }
+
+    /// Draws the nabla sign (the gradient operator: a triangle standing on
+    /// its point) on the baseline at `x`, if `color` is given, and returns
+    /// the space it takes. It is drawn here and not taken from the font,
+    /// because common fonts, Segoe UI among them, do not have it.
+    pub fn nabla(self: *Ui, x: i32, baseline: i32, font: Font, color: ?Color) i32 {
+        const size = nablaSize(font);
+        const side_gap = 1;
+        if (color) |ink_color| {
+            if (self.nablaTexture(font)) |texture| {
+                _ = c.SDL_SetTextureColorMod(texture, ink_color.r, ink_color.g, ink_color.b);
+                var dst: c.SDL_Rect = .{ .x = x + side_gap, .y = baseline - size.h, .w = size.w, .h = size.h };
+                _ = c.SDL_RenderCopy(self.renderer, texture, null, &dst);
+            }
+        }
+        return size.w + 2 * side_gap;
+    }
+
+    fn nablaTexture(self: *Ui, font: Font) ?*c.SDL_Texture {
+        const slot = &self.nabla_textures[@backingInt(font)];
+        if (slot.*) |texture| return texture;
+
+        const size = nablaSize(font);
+        const surface = c.SDL_CreateRGBSurfaceWithFormat(0, size.w, size.h, 32, c.SDL_PIXELFORMAT_ARGB8888) orelse return null;
+        defer c.SDL_FreeSurface(surface);
+
+        // The outline of a triangle with its base at the top, with smooth
+        // edges: each pixel is as opaque as the share of it the outline covers.
+        const width: f32 = @floatFromInt(size.w);
+        const height: f32 = @floatFromInt(size.h);
+        const stroke = @as(f32, @floatFromInt(font_pixel_sizes[@backingInt(font)])) / 10.0;
+        const side_length = @sqrt(height * height + 0.25 * width * width);
+        const samples = 4;
+        const pixels: [*]u8 = @ptrCast(surface.*.pixels orelse return null);
+        const pitch: usize = @intCast(surface.*.pitch);
+        for (0..@intCast(size.h)) |row| {
+            const row_pixels: [*]u32 = @ptrCast(@alignCast(pixels + row * pitch));
+            for (0..@intCast(size.w)) |column| {
+                var covered: u32 = 0;
+                for (0..samples) |sub_row| {
+                    for (0..samples) |sub_column| {
+                        const px = @as(f32, @floatFromInt(column)) + (@as(f32, @floatFromInt(sub_column)) + 0.5) / samples;
+                        const py = @as(f32, @floatFromInt(row)) + (@as(f32, @floatFromInt(sub_row)) + 0.5) / samples;
+                        // Distances to the left and right sides; negative outside.
+                        const from_left = (height * px - 0.5 * width * py) / side_length;
+                        const from_right = (height * (width - px) - 0.5 * width * py) / side_length;
+                        const depth = @min(py, from_left, from_right);
+                        // The left side is drawn heavier, as in print.
+                        const on_outline = py < stroke or from_left < 1.5 * stroke or from_right < 0.8 * stroke;
+                        if (depth >= 0.0 and on_outline) covered += 1;
+                    }
+                }
+                const alpha: u32 = covered * 255 / (samples * samples);
+                row_pixels[column] = (alpha << 24) | 0x00ffffff;
+            }
+        }
+
+        const texture = c.SDL_CreateTextureFromSurface(self.renderer, surface) orelse return null;
+        _ = c.SDL_SetTextureBlendMode(texture, c.SDL_BLENDMODE_BLEND);
+        slot.* = texture;
+        return texture;
+    }
+
     /// Draws text with its top-right corner at (right, y).
     pub fn textRight(self: *Ui, right: i32, y: i32, str: []const u8, font: Font, color: Color) void {
         self.text(right - self.textWidth(str, font), y, str, font, color);
@@ -637,6 +713,7 @@ pub const Ui = struct {
         if (hovered and self.mouse_pressed) {
             self.help = topic;
             self.help_page = 0;
+            self.help_page_count = 1;
             self.help_link_failed = false;
             self.focus = null;
             self.focus_claimed = true;
@@ -685,16 +762,65 @@ pub const Ui = struct {
     const help_paragraph_gap = 10;
     const help_footer_height = 44;
 
-    /// The height of everything on a page below the title.
-    fn helpPageHeight(self: *Ui, page: HelpPage, inner: i32) i32 {
-        var height: i32 = 0;
-        if (page.heading != null) height += self.textHeight(.body) + 10;
-        for (page.paragraphs) |paragraph| height += self.wrapped(paragraph, inner, 0, 0, 0, false) + help_paragraph_gap;
-        if (page.links.len > 0) {
-            height += 6 + self.textHeight(.small) + 6;
-            height += @as(i32, @intCast(page.links.len)) * (self.textHeight(.body) + 4);
+    /// A page as it is shown: a page as written, or one part of it if the
+    /// whole does not fit the window.
+    const HelpSheet = struct {
+        /// Index of the written page in its topic.
+        source: usize,
+        /// The paragraphs of the written page that are on this sheet.
+        first_paragraph: usize,
+        paragraph_count: usize = 0,
+        /// Whether the links of the written page are on this sheet.
+        has_links: bool = false,
+        /// Whether an earlier sheet holds the start of the written page.
+        continued: bool,
+        /// The height of everything on the sheet below the title.
+        height: i32,
+    };
+    const max_help_sheets = 64;
+
+    fn helpHeadingHeight(self: *Ui, page: HelpPage) i32 {
+        return if (page.heading != null) self.textHeight(.body) + 10 else 0;
+    }
+
+    /// Divides the pages of `topic` into sheets no taller than `max_height`,
+    /// starting a new sheet between paragraphs wherever one is full. How
+    /// much fits depends on the font, which differs between computers.
+    fn helpSheets(self: *Ui, topic: *const HelpTopic, inner: i32, max_height: i32, buffer: *[max_help_sheets]HelpSheet) []const HelpSheet {
+        var count: usize = 0;
+        for (topic.pages, 0..) |page, source| {
+            const heading_height = self.helpHeadingHeight(page);
+            var sheet: HelpSheet = .{ .source = source, .first_paragraph = 0, .continued = false, .height = heading_height };
+            for (page.paragraphs, 0..) |paragraph, i| {
+                const height = self.wrapped(paragraph, inner, 0, 0, 0, false) + help_paragraph_gap;
+                if (sheet.paragraph_count > 0 and sheet.height + height > max_height) {
+                    if (count < buffer.len - 1) {
+                        buffer[count] = sheet;
+                        count += 1;
+                    }
+                    sheet = .{ .source = source, .first_paragraph = i, .continued = true, .height = heading_height };
+                }
+                sheet.paragraph_count += 1;
+                sheet.height += height;
+            }
+            if (page.links.len > 0) {
+                const height = 6 + self.textHeight(.small) + 6 + @as(i32, @intCast(page.links.len)) * (self.textHeight(.body) + 4);
+                if (sheet.paragraph_count > 0 and sheet.height + height > max_height) {
+                    if (count < buffer.len - 1) {
+                        buffer[count] = sheet;
+                        count += 1;
+                    }
+                    sheet = .{ .source = source, .first_paragraph = page.paragraphs.len, .continued = true, .height = heading_height };
+                }
+                sheet.has_links = true;
+                sheet.height += height;
+            }
+            if (count < buffer.len) {
+                buffer[count] = sheet;
+                count += 1;
+            }
         }
-        return height;
+        return buffer[0..count];
     }
 
     /// Opens `url` in the user's web browser.
@@ -722,8 +848,6 @@ pub const Ui = struct {
             self.help = null;
             return;
         }
-        self.help_page = @min(self.help_page, topic.pages.len - 1);
-        const page = topic.pages[self.help_page];
 
         // Dim everything else.
         _ = c.SDL_SetRenderDrawBlendMode(self.renderer, c.SDL_BLENDMODE_BLEND);
@@ -734,12 +858,20 @@ pub const Ui = struct {
         const inner = width - 2 * help_padding;
         const title_height = self.textHeight(.heading) + 14;
 
-        // The popup is as tall as its longest page, so that the buttons do
+        // Everything around the text of a sheet.
+        const frame_height = help_padding + title_height + help_footer_height + help_padding;
+        var sheet_buffer: [max_help_sheets]HelpSheet = undefined;
+        const sheets = self.helpSheets(topic, inner, window_height - 16 - frame_height, &sheet_buffer);
+        self.help_page_count = sheets.len;
+        self.help_page = @min(self.help_page, sheets.len - 1);
+        const sheet = sheets[self.help_page];
+        const page = topic.pages[sheet.source];
+
+        // The popup is as tall as its longest sheet, so that the buttons do
         // not move when the page is turned.
         var body_height: i32 = 0;
-        for (topic.pages) |each| body_height = @max(body_height, self.helpPageHeight(each, inner));
-        const wanted = help_padding + title_height + body_height + help_footer_height + help_padding;
-        const height = @min(wanted, window_height - 16);
+        for (sheets) |each| body_height = @max(body_height, each.height);
+        const height = @min(frame_height + body_height, window_height - 16);
 
         const panel_rect: Rect = .{
             .x = @divTrunc(window_width - width, 2),
@@ -763,24 +895,26 @@ pub const Ui = struct {
         var y = panel_rect.y + help_padding;
 
         self.text(x, y, topic.title, .heading, theme.text);
-        if (topic.pages.len > 1) {
+        if (sheets.len > 1) {
             var buffer: [32]u8 = undefined;
-            const position = std.fmt.bufPrint(&buffer, "Page {d} of {d}", .{ self.help_page + 1, topic.pages.len }) catch "";
+            const position = std.fmt.bufPrint(&buffer, "Page {d} of {d}", .{ self.help_page + 1, sheets.len }) catch "";
             self.textRight(right, y + 8, position, .small, theme.text_dim);
         }
         y += title_height;
 
         if (page.heading) |heading| {
-            self.text(x, y, heading, .body, theme.accent_hover);
-            y += self.textHeight(.body) + 10;
+            var buffer: [160]u8 = undefined;
+            const shown = if (sheet.continued) std.fmt.bufPrint(&buffer, "{s} (continued)", .{heading}) catch heading else heading;
+            self.text(x, y, shown, .body, theme.accent_hover);
+            y += self.helpHeadingHeight(page);
         }
-        for (page.paragraphs) |paragraph| {
+        for (page.paragraphs[sheet.first_paragraph..][0..sheet.paragraph_count]) |paragraph| {
             y += self.wrapped(paragraph, inner, x, y, limit, true) + help_paragraph_gap;
         }
 
         // Links open in the web browser.
         var hovered_url: ?[]const u8 = null;
-        if (page.links.len > 0) {
+        if (sheet.has_links) {
             y += 6;
             if (y + self.textHeight(.small) <= limit) self.text(x, y, "Further reading", .small, theme.text_dim);
             y += self.textHeight(.small) + 6;
@@ -802,20 +936,17 @@ pub const Ui = struct {
         }
 
         // Footer: page buttons on the left, a hint or the link's address on the right.
-        if (topic.pages.len > 1) {
+        if (sheets.len > 1) {
             if (self.button(help_previous_id, .{ .x = x, .y = footer_y, .w = 100, .h = 30 }, "Previous", .secondary, self.help_page > 0)) {
                 self.help_page -= 1;
             }
-            const has_next = self.help_page + 1 < topic.pages.len;
+            const has_next = self.help_page + 1 < sheets.len;
             if (self.button(help_next_id, .{ .x = x + 108, .y = footer_y, .w = 100, .h = 30 }, "Next", .secondary, has_next)) {
                 self.help_page += 1;
             }
         }
         const hint_y = footer_y + 8;
-        if (wanted > height) {
-            // For whoever edits the help text: this page needs splitting.
-            self.textRight(right, hint_y, "This page is too long and is cut off", .small, theme.warning);
-        } else if (self.help_link_failed) {
+        if (self.help_link_failed) {
             self.textRight(right, hint_y, "Could not open the web browser", .small, theme.warning);
         } else if (hovered_url) |url| {
             self.textRight(right, hint_y, url, .small, theme.text_dim);

@@ -22,6 +22,14 @@ const default_hidden = "32, 64";
 const default_epochs = "5";
 const default_learning_rate = "0.0016";
 const max_layer_size = 1024;
+/// The numbers of the schedules are per epoch. The cosine wave spans the run.
+const schedule_defaults: schedule_control.Defaults = .{
+    .kind = .exponential,
+    .exponential = "0.9",
+    .inverse_time = "0.5",
+    .cosine_period = null,
+    .plateau = "0.5",
+};
 
 // ---- layout ----
 
@@ -84,7 +92,7 @@ pub const DigitsView = struct {
     activation: nn.Activation = .relu,
     epochs_field: ui_mod.TextField = .init(default_epochs),
     rate_field: ui_mod.TextField = .init(default_learning_rate),
-    schedule: schedule_control.ScheduleControl = .{},
+    schedule: schedule_control.ScheduleControl = .init(schedule_defaults),
 
     have_prediction: bool = false,
     probabilities: [trainer_mod.output_size]f32 = @splat(0),
@@ -130,7 +138,7 @@ pub const DigitsView = struct {
             self.setMessage(.warning, "Learning rate must be greater than 0 and at most 1.", .{});
             return;
         }
-        const schedule = self.schedule.schedule() orelse {
+        const schedule = self.schedule.schedule(@floatFromInt(epochs)) orelse {
             self.setMessage(.warning, "{s}", .{self.schedule.requirement()});
             return;
         };

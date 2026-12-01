@@ -36,11 +36,13 @@
 //!       "$$ σ(z) = \\frac{1}{1 + e^{−z}}",
 //!
 //!   `^` and `_` make the next character, or a group in braces, a
-//!   superscript or subscript, and `\\frac{a}{b}` is a fraction. Single
+//!   superscript or subscript, `\\frac{a}{b}` is a fraction and `\\nabla`
+//!   is the gradient sign. Single
 //!   letters are set in italics as variables; words and names such as tanh
 //!   stay upright. `rich_text.zig` has the details.
-//! - A page holds about 22 lines of text (links count as lines). If a page
-//!   is too long, the popup says so and cuts off the rest: split the page.
+//! - A page that is too long for the window is shown as several pages,
+//!   divided between paragraphs, with "(continued)" after its heading. So a
+//!   page here is a subject, and need not be counted out in lines.
 //! - To give a new section its own help, add a topic here and call
 //!   `ui.headingWithHelp`, `ui.labelWithHelp` or `ui.helpIcon` with it.
 const HelpTopic = @import("ui.zig").HelpTopic;
@@ -83,8 +85,7 @@ pub const schedule: HelpTopic = .{
             .paragraphs = &.{
                 "The learning rate $η$ is the size of each step of gradient descent. The best size is not the same throughout training.",
                 "At the start the weights are far from good ones, and large steps cover the distance quickly. Near the end, large steps jump back and forth across the bottom of the valley without settling into it. A schedule starts with the learning rate you entered, $η_0$, and lowers it as training goes on.",
-                "The button steps through five schedules. Three of them take a number, entered in the field beside the button.",
-                "Under the loss curve, rate shows the learning rate in use, so the schedule can be watched at work.",
+                "The button steps through five schedules. Most take a number, entered in the field beside the button. Each tab shows the learning rate in use, so the schedule can be watched at work.",
                 "Constant. The rate never changes:",
                 "$$ η = η_0",
                 "This is the simplest choice, and the right one for comparing learning rates with each other.",
@@ -93,25 +94,34 @@ pub const schedule: HelpTopic = .{
         .{
             .heading = "Schedules that follow the clock",
             .paragraphs = &.{
-                "These depend only on how far training has come.",
+                "These depend only on how far training has come. Time is counted in epochs, written $e$. On the Descent tab it is counted in steps.",
                 "Exponential. After every epoch the rate is multiplied by the decay factor $γ$, which is greater than 0 and at most 1. After $e$ epochs:",
                 "$$ η = η_0 γ^e",
-                "With $γ = 0.9$, the default, the rate falls by a tenth per epoch. A smaller $γ$ lowers it faster, and $γ = 1$ leaves it constant.",
+                "With $γ = 0.9$ the rate falls by a tenth per epoch. A smaller $γ$ lowers it faster, and $γ = 1$ leaves it constant.",
                 "Inverse time. The rate is divided by a number that grows steadily, at a pace set by $k$:",
                 "$$ η = \\frac{η_0}{1 + k e}",
                 "It falls quickly at first and ever more slowly later, so it never gets as close to 0 as the exponential schedule does.",
-                "Cosine. The rate follows half a cosine wave from $η_0$ down to 0. $t$ is the number of images seen so far and $T$ the number in the whole run:",
+                "Cosine. The rate follows half a cosine wave from $η_0$ down to 0. $t$ is the time so far and $T$ the time the wave takes:",
                 "$$ η = \\frac{η_0}{2} (1 + cos(π t / T))",
-                "It falls fastest in the middle of the run and levels off at the end. It changes after every image, not once per epoch.",
+                "It falls fastest halfway and levels off at the end.",
             },
         },
         .{
             .heading = "A schedule that follows the loss",
             .paragraphs = &.{
                 "On plateau. The rate stays where it is for as long as the loss keeps falling, and is lowered when the descent levels off. The other schedules lower the rate whether or not that helps. This one reacts to what training is doing.",
-                "How it works here: the loss is averaged over every 20,000 training images. An average counts as progress if it is at least 1% below the lowest average so far. After two averages in a row without progress, the rate is multiplied by the factor $γ$, which is 0.5 unless you change it.",
-                "The averages are noisy, because each is taken over different images, so the rate is sometimes lowered a little early.",
+                "How it works here: the loss is averaged over a stretch of training. An average counts as progress if it is at least 1% below the lowest average so far. After two averages in a row without progress, the rate is multiplied by the factor $γ$, which is 0.5 unless you change it.",
                 "Optimizers such as AdaGrad, RMSProp and Adam go further. They keep a separate rate for every weight and set it from the sizes of that weight's recent gradients. This program uses plain gradient descent, with one rate for all weights.",
+            },
+        },
+        .{
+            .heading = "On each tab",
+            .paragraphs = &.{
+                "Digits and Autoencoder. Training has a set number of epochs, each a pass over 60,000 images, so a few epochs are a whole run. The cosine wave spans the run: $T$ is the number of epochs, and the rate changes after every image. On plateau averages the loss over every 20,000 images. These averages are noisy, because each is taken over different images, so the rate is sometimes lowered a little early.",
+                "2D Classifier. An epoch is a pass over only 400 points, and training runs for hundreds of them until you stop it. The numbers to enter are therefore much gentler: a decay factor of 0.995, not 0.9. On plateau averages the loss over every 10 epochs.",
+                "Descent. Time is counted in steps of gradient descent. On plateau averages the loss over every 5 steps. Try it on the bowl with a learning rate of 1.1, which diverges when the rate is constant.",
+                "On the last two tabs training has no set length, so you enter $T$ yourself. When the wave reaches 0 the rate jumps back to $η_0$ and the wave starts over. This is called a warm restart.",
+                "There the schedule and the learning rate can also be changed while training runs. A new learning rate is taken as a new $η_0$, and the schedule carries on. A new schedule starts from the moment it is chosen. Reset starts the schedule over.",
             },
             .links = &.{
                 .{ .label = "Wikipedia: Learning rate", .url = "https://en.wikipedia.org/wiki/Learning_rate" },
@@ -384,11 +394,6 @@ pub const autoencoder: HelpTopic = .{
                 "Reproducing the input is not the goal. The goal is what the network has to learn in order to do it: a short description of each input that keeps what matters. That description, and the two halves of the network, have several uses.",
                 "Dimensionality reduction: the code is a compact representation of the data, learned from the data. A two-number code can be plotted, as on this tab. Unlike principal component analysis, a classical method that can only find straight-line structure, an autoencoder can follow curved structure.",
                 "Learning without labels: labelling data is expensive, and unlabelled data is plentiful. An encoder trained on unlabelled data produces features that a classifier can then learn from with far fewer labelled examples.",
-            },
-        },
-        .{
-            .heading = "Why it is useful (continued)",
-            .paragraphs = &.{
                 "Anomaly detection: an autoencoder reconstructs well only inputs like those it was trained on. A large reconstruction error marks an input as unusual. This is used to flag faulty parts, fraudulent transactions and equipment failures.",
                 "Denoising: if the input is corrupted with noise and the target is the clean original, the network learns to remove the noise.",
                 "Generation: the decoder turns codes into data, so new codes give new data. Variational autoencoders are built for this. Current image generators use an autoencoder to work on small codes instead of full images.",
@@ -430,7 +435,7 @@ pub const classifier_2d: HelpTopic = .{
                 "A classification problem small enough to watch. Each point has two input values, its x and y position, and belongs to one of two classes. The network outputs the probability of each class.",
                 "Dataset: Spiral, Circles and XOR are standard test problems. None of them can be separated by a straight line.",
                 "Activation: the function applied to each neuron's output. ReLU learns these problems quickly. Tanh is much slower on the spiral with this plain form of gradient descent.",
-                "Learning rate: the step size of gradient descent. An epoch is one pass over the 400 points. Start trains continuously, at the number of epochs per frame set by Speed. Step trains for exactly one epoch per click, so each change can be examined.",
+                "Learning rate: the step size of gradient descent. Rate schedule: how the learning rate changes as training goes on; it has its own help. An epoch is one pass over the 400 points. Start trains continuously, at the number of epochs per frame set by Speed. Step trains for exactly one epoch per click, so each change can be examined.",
                 "Loss: the average cross-entropy over the points. Accuracy: the share of points classified correctly. Both are measured on the points being trained on, so they show how well the network fits these points, not how it would do on new ones.",
                 "Reset replaces the weights with new random values. Different starting weights can give a different result. Choosing a dataset generates new points. Space starts and pauses.",
             },
@@ -507,8 +512,8 @@ pub const descent: HelpTopic = .{
             .paragraphs = &.{
                 "Training a model means finding weights that make its loss small. The loss is a number that measures how far the model's predictions are from the data. It depends on the weights, so it can be written as a function $L(w)$.",
                 "If there are two weights, $L(w_1, w_2)$ is a surface: each point on the ground is one pair of weights, and the height above it is the loss with those weights. Training looks for the lowest point.",
-                "Gradient descent finds it step by step. The gradient $∇L(w)$ is the direction in which the loss rises fastest at the current weights. Each step moves the weights a short way in the opposite direction:",
-                "$$ w ← w − η ∇L(w)",
+                "Gradient descent finds it step by step. The gradient $\\nabla L(w)$ is the direction in which the loss rises fastest at the current weights. Each step moves the weights a short way in the opposite direction:",
+                "$$ w ← w − η \\nabla L(w)",
                 "$η$ (eta) is the learning rate. The step is long where the surface is steep and short where it is flat, and it is zero where the surface is level, such as at the bottom of a valley.",
                 "Networks are trained the same way, with thousands or millions of weights in place of two. The first row of buttons selects models that really have two weights. The second row selects networks, shown on a slice of their loss surface.",
             },
@@ -572,6 +577,7 @@ pub const descent: HelpTopic = .{
                 "Too large, and each step lands higher than the last. The loss grows without limit: descent has diverged. Try 1.1 on the bowl.",
                 "The limit is set by the steepest direction of the surface. In the ravine the steep walls force a small learning rate, which is then far too small for the flat floor. This is the main weakness of plain gradient descent. Methods such as momentum and Adam were developed to deal with it.",
                 "The network surfaces slope much more gently than the two-weight ones, so they take larger learning rates. The learning rate can be changed while descent runs.",
+                "Rate schedule changes the learning rate from step to step. It has its own help.",
             },
             .links = &.{
                 .{ .label = "Distill: Why Momentum Really Works", .url = "https://distill.pub/2017/momentum/" },

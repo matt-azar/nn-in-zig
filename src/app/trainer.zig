@@ -22,6 +22,11 @@ pub const input_shape: nn.Shape = .{ .channels = 1, .height = mnist_loader.image
 pub const output_size = mnist_loader.num_classes;
 
 pub const max_epochs = 100;
+/// For the plateau schedule: the loss is averaged over this many training
+/// samples at a time. Averages over fewer samples are too noisy: with
+/// 10,000, a network that was still learning had its rate halved a dozen
+/// times in eight epochs.
+pub const plateau_window = 20_000;
 /// One point of the loss curve is recorded per this many training samples.
 pub const samples_per_loss_point = 1000;
 pub const max_loss_points = 8192;
@@ -49,7 +54,8 @@ pub const Settings = struct {
     epochs: u32,
     /// The learning rate at the start of training.
     learning_rate: f32,
-    /// How the learning rate changes during training.
+    /// How the learning rate changes during training, with time counted in
+    /// epochs.
     schedule: Schedule = .default,
     seed: u64,
 };
@@ -360,7 +366,8 @@ pub const Trainer = struct {
         defer self.allocator.free(order);
         for (order, 0..) |*o, i| o.* = @intCast(i);
 
-        var rate: schedule_mod.Rate = .init(self.schedule, self.learning_rate);
+        var rate: schedule_mod.Rate = .init(self.schedule, self.learning_rate, 0, plateau_window);
+        const samples_per_epoch: f32 = @floatFromInt(order.len);
         var input: [input_size]f32 = undefined;
 
         for (0..self.epochs) |epoch| {
@@ -371,12 +378,7 @@ pub const Trainer = struct {
             var block_loss: f64 = 0.0;
             var block_samples: usize = 0;
             for (order, 0..) |sample, i| {
-                const learning_rate = rate.at(.{
-                    .epoch = @intCast(epoch),
-                    .epochs = self.epochs,
-                    .sample = i,
-                    .samples_per_epoch = order.len,
-                });
+                const learning_rate = rate.at(@as(f32, @floatFromInt(epoch)) + @as(f32, @floatFromInt(i)) / samples_per_epoch);
                 nn.normalize(images.get(sample), &input);
                 net.forward(&input, dropout_rate, .Training);
                 const loss = switch (self.task) {
@@ -704,7 +706,7 @@ test "training follows the learning rate schedule" {
         .{ .schedule = .constant, .final_rate = rate },
         .{ .schedule = .{ .exponential = 0.5 }, .final_rate = rate * 0.25 },
         .{ .schedule = .{ .inverse_time = 1.5 }, .final_rate = rate / 4.0 },
-        .{ .schedule = .cosine, .final_rate = 0.0 },
+        .{ .schedule = .{ .cosine = 3 }, .final_rate = 0.0 },
     };
     for (cases) |case| {
         try trainer.startTraining(.{
@@ -728,7 +730,7 @@ test "the plateau schedule lowers the rate when the loss does not fall" {
     const trainer = try testing.allocator.create(Trainer);
     defer testing.allocator.destroy(trainer);
     // Two averages per epoch.
-    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(2 * schedule_mod.plateau_window, 500), .classify);
+    trainer.init(testing.allocator, testing.io, tmp.dir, "model", null, data.subset(2 * plateau_window, 500), .classify);
     defer trainer.deinit();
 
     // With a rate so small that the weights barely move, the loss stays

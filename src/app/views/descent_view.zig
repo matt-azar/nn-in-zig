@@ -18,6 +18,8 @@ const relief = @import("../relief.zig");
 const surface_3d = @import("surface_3d.zig");
 const Surface3d = surface_3d.Surface3d;
 const model_inset = @import("model_inset.zig");
+const schedule_control = @import("schedule_control.zig");
+const schedule_mod = @import("../schedule.zig");
 const ModelInset = model_inset.ModelInset;
 const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
@@ -25,6 +27,17 @@ const Rect = ui_mod.Rect;
 const theme = ui_mod.theme;
 
 const max_learning_rate = 100.0;
+/// The numbers of the schedules are per step of gradient descent.
+const schedule_defaults: schedule_control.Defaults = .{
+    .kind = .constant,
+    .exponential = "0.98",
+    .inverse_time = "0.05",
+    .cosine_period = "100",
+    .plateau = "0.5",
+};
+/// For the plateau schedule: the loss is averaged over this many steps. Few
+/// enough that descent which is diverging on the bowl is caught in time.
+const plateau_window = 5;
 
 /// What descent runs on.
 const Scenario = enum {
@@ -134,8 +147,17 @@ const right_card: Rect = .{ .x = 340, .y = 56, .w = 580, .h = 624 };
 const left_x = left_card.x + 20;
 const right_x = right_card.x + 20;
 
-const rate_field_rect: Rect = .{ .x = left_x + 130, .y = 198, .w = 130, .h = 34 };
-const map_rect: Rect = .{ .x = left_x + 4, .y = 394, .w = 252, .h = 252 };
+const rate_y = 196;
+const rate_field_rect: Rect = .{ .x = left_x + 130, .y = rate_y, .w = 130, .h = 34 };
+/// The schedule: a caption, and the control under it.
+const schedule_caption_y = 236;
+const schedule_y = 254;
+const speed_y = 296;
+const buttons_y = 334;
+const statistics_y = 378;
+const status_y = 418;
+const map_size = 206;
+const map_rect: Rect = .{ .x = left_x + @divTrunc(260 - map_size, 2), .y = 438, .w = map_size, .h = map_size };
 const view_rect: Rect = .{ .x = right_card.x + 10, .y = 104, .w = 560, .h = 530 };
 const inset_rect: Rect = .{ .x = view_rect.x + view_rect.w - 152, .y = view_rect.y + 6, .w = 144, .h = 144 };
 const new_surface_rect: Rect = .{ .x = right_card.x + right_card.w - 140, .y = 66, .w = 120, .h = 30 };
@@ -149,15 +171,15 @@ fn networkRect(index: usize) Rect {
 }
 
 fn speedRect(index: usize) Rect {
-    return .{ .x = left_x + 70 + @as(i32, @intCast(index)) * 64, .y = 240, .w = 60, .h = 30 };
+    return .{ .x = left_x + 70 + @as(i32, @intCast(index)) * 64, .y = speed_y, .w = 60, .h = 30 };
 }
 
 fn buttonRect(index: usize) Rect {
-    return .{ .x = left_x + @as(i32, @intCast(index)) * 89, .y = 282, .w = 82, .h = 36 };
+    return .{ .x = left_x + @as(i32, @intCast(index)) * 89, .y = buttons_y, .w = 82, .h = 36 };
 }
 
 /// Widget identifiers; kept apart from those of the other tabs.
-const Id = enum(u32) { scenario_first = 200, rate = 210, speed_first = 215, start = 220, step, reset, new_surface };
+const Id = enum(u32) { scenario_first = 200, rate = 210, speed_first = 215, start = 220, step, reset, new_surface, schedule, schedule_number };
 
 fn id(widget: Id) u32 {
     return @backingInt(widget);
@@ -198,7 +220,12 @@ pub const DescentView = struct {
     digit_inputs: ?[]f32 = null,
 
     rate_field: ui_mod.TextField = .init(""),
+    /// The learning rate as entered: where the schedule starts from.
     learning_rate: f32 = 0.1,
+    schedule: schedule_control.ScheduleControl = .init(schedule_defaults),
+    /// The learning rate as the schedule changes it, with time in steps.
+    rate: schedule_mod.Rate = .init(.constant, 0.1, 0, plateau_window),
+    schedule_invalid: bool = false,
     speed: usize = 0,
     running: bool = false,
     frames_since_step: u32 = 0,
@@ -363,15 +390,41 @@ pub const DescentView = struct {
         _ = c.SDL_UpdateTexture(self.map_texture, null, self.map_pixels.ptr, map_rect.w * @sizeOf(u32));
         self.surface.setHeights(&self.descent.heights);
         self.stage = .ready;
+        self.restartSchedule();
     }
 
-    /// Reads the learning rate from its field. Returns false if it is not
-    /// usable.
+    /// Reads the learning rate and its schedule from their fields. Returns
+    /// false if either is not usable; what was in use then stays in use.
     fn readRate(self: *DescentView) bool {
         const rate = std.fmt.parseFloat(f32, self.rate_field.slice()) catch 0.0;
         self.rate_invalid = !(rate > 0.0 and rate <= max_learning_rate);
         if (!self.rate_invalid) self.learning_rate = rate;
-        return !self.rate_invalid;
+        const schedule = self.schedule.schedule(null);
+        self.schedule_invalid = schedule == null;
+        self.rate.follow(schedule orelse self.rate.schedule, self.learning_rate, self.time());
+        return !self.rate_invalid and !self.schedule_invalid;
+    }
+
+    /// The time the schedule goes by: the number of steps taken. Zero while
+    /// there is no surface to take them on.
+    fn time(self: *const DescentView) f32 {
+        return if (self.stage == .ready) @floatFromInt(self.descent.steps) else 0.0;
+    }
+
+    /// The learning rate of the next step.
+    fn currentRate(self: *const DescentView) f32 {
+        return self.rate.at(self.time());
+    }
+
+    /// Takes one step with the learning rate the schedule gives it.
+    fn takeStep(self: *DescentView) void {
+        self.descent.step(self.currentRate());
+        if (!self.descent.diverged) self.rate.observe(self.descent.now.loss);
+    }
+
+    /// The schedule starts over: descent is at step 0 again.
+    fn restartSchedule(self: *DescentView) void {
+        self.rate = .init(self.rate.schedule, self.learning_rate, 0, plateau_window);
     }
 
     /// Whether a surface is being made.
@@ -414,12 +467,13 @@ pub const DescentView = struct {
     fn step(self: *DescentView, ui: *Ui) void {
         if (self.running or !self.canStep() or !self.readRate()) return;
         ui.focus = null;
-        self.descent.step(self.learning_rate);
+        self.takeStep();
     }
 
     fn restart(self: *DescentView, start: [2]f32) void {
         self.start = start;
         self.descent.restart(start);
+        self.restartSchedule();
     }
 
     /// Called every frame, whether or not the tab is visible.
@@ -446,14 +500,15 @@ pub const DescentView = struct {
             },
             .ready => {
                 if (!self.running) return;
-                // The learning rate can be changed while descent runs.
+                // The learning rate and its schedule can be changed while
+                // descent runs.
                 _ = self.readRate();
 
                 self.frames_since_step += 1;
                 const speed = speeds[self.speed];
                 if (self.frames_since_step < speed.frames_per_step) return;
                 self.frames_since_step = 0;
-                for (0..speed.steps_per_frame) |_| self.descent.step(self.learning_rate);
+                for (0..speed.steps_per_frame) |_| self.takeStep();
                 if (self.descent.diverged) self.running = false;
             },
             .failed => {},
@@ -514,7 +569,7 @@ pub const DescentView = struct {
     /// Where the next step leads, or null if it is too short to show.
     fn nextStep(self: *const DescentView) ?[2]f32 {
         if (self.descent.diverged) return null;
-        const next_weights = self.descent.nextWeights(self.learning_rate);
+        const next_weights = self.descent.nextWeights(self.currentRate());
         const now = self.descent.toUnit(self.descent.w);
         const next = self.descent.toUnit(next_weights);
         const visible = @abs(next[0] - now[0]) + @abs(next[1] - now[1]) > 1e-5;
@@ -612,10 +667,17 @@ pub const DescentView = struct {
         }
         ui.text(left_x, 180, self.describe(&buffer), .small, theme.text_dim);
 
-        ui.text(left_x, 206, "Learning rate", .body, theme.text);
+        ui.text(left_x, rate_y + 8, "Learning rate", .body, theme.text);
         ui.textField(id(.rate), rate_field_rect, &self.rate_field, .decimal, true);
 
-        ui.text(left_x, 246, "Speed", .body, theme.text);
+        ui.labelWithHelp(left_x, schedule_caption_y, "Rate schedule", .small, theme.text_dim, &help.schedule);
+        // The learning rate now: shows the schedule at work.
+        const rate_now = self.currentRate();
+        const rate_text = std.fmt.bufPrint(&buffer, "now {d:.[1]}", .{ rate_now, schedule_mod.significantDecimals(rate_now) }) catch "";
+        ui.textRight(left_x + 260, schedule_caption_y, rate_text, .small, theme.text_dim);
+        self.schedule.draw(ui, id(.schedule), id(.schedule_number), left_x, schedule_y, true);
+
+        ui.text(left_x, speed_y + 6, "Speed", .body, theme.text);
         for (speeds, 0..) |speed, i| {
             const widget = id(.speed_first) + @as(u32, @intCast(i));
             if (ui.toggle(widget, speedRect(i), speed.label, self.speed == i, true)) self.speed = i;
@@ -646,19 +708,20 @@ pub const DescentView = struct {
             .{ .label = if (is_model) "w1" else "Accuracy", .x = left_x + 142 },
             .{ .label = if (is_model) "w2" else "", .x = left_x + 204 },
         };
-        for (columns) |column| ui.text(column.x, 328, column.label, .small, theme.text_dim);
-        ui.text(columns[0].x, 346, std.fmt.bufPrint(&buffer, "{d}", .{descent.steps}) catch "", .body, theme.text);
+        const values_y = statistics_y + 18;
+        for (columns) |column| ui.text(column.x, statistics_y, column.label, .small, theme.text_dim);
+        ui.text(columns[0].x, values_y, std.fmt.bufPrint(&buffer, "{d}", .{descent.steps}) catch "", .body, theme.text);
         if (descent.diverged) {
             for (columns[1..]) |column| {
-                if (column.label.len > 0) ui.text(column.x, 346, "-", .body, theme.text);
+                if (column.label.len > 0) ui.text(column.x, values_y, "-", .body, theme.text);
             }
         } else {
-            ui.text(columns[1].x, 346, std.fmt.bufPrint(&buffer, "{d:.4}", .{descent.now.loss}) catch "", .body, theme.text);
+            ui.text(columns[1].x, values_y, std.fmt.bufPrint(&buffer, "{d:.4}", .{descent.now.loss}) catch "", .body, theme.text);
             if (descent.now.accuracy) |accuracy| {
-                ui.text(columns[2].x, 346, std.fmt.bufPrint(&buffer, "{d:.1}%", .{100.0 * accuracy}) catch "", .body, theme.text);
+                ui.text(columns[2].x, values_y, std.fmt.bufPrint(&buffer, "{d:.1}%", .{100.0 * accuracy}) catch "", .body, theme.text);
             } else {
-                ui.text(columns[2].x, 346, std.fmt.bufPrint(&buffer, "{d:.2}", .{descent.w[0]}) catch "", .body, theme.text);
-                ui.text(columns[3].x, 346, std.fmt.bufPrint(&buffer, "{d:.2}", .{descent.w[1]}) catch "", .body, theme.text);
+                ui.text(columns[2].x, values_y, std.fmt.bufPrint(&buffer, "{d:.2}", .{descent.w[0]}) catch "", .body, theme.text);
+                ui.text(columns[3].x, values_y, std.fmt.bufPrint(&buffer, "{d:.2}", .{descent.w[1]}) catch "", .body, theme.text);
             }
         }
 
@@ -667,16 +730,18 @@ pub const DescentView = struct {
         // One line of status, the most important first.
         if (self.rate_invalid) {
             const message = std.fmt.bufPrint(&buffer, "Learning rate: above 0, at most {d}.", .{max_learning_rate}) catch "";
-            ui.text(left_x, 372, message, .small, theme.warning);
+            ui.text(left_x, status_y, message, .small, theme.warning);
+        } else if (self.schedule_invalid) {
+            ui.text(left_x, status_y, self.schedule.requirement(), .small, theme.warning);
         } else if (descent.diverged) {
-            ui.text(left_x, 372, "Diverged: the learning rate is too large.", .small, theme.danger_hover);
+            ui.text(left_x, status_y, "Diverged: the learning rate is too large.", .small, theme.danger_hover);
         } else if (self.nextStep() == null) {
-            ui.text(left_x, 372, "The gradient is zero here.", .small, theme.text_dim);
+            ui.text(left_x, status_y, "The step is too short to show.", .small, theme.text_dim);
         } else if (self.arrow_enlarged >= 1.5) {
             const message = std.fmt.bufPrint(&buffer, "Arrow enlarged {d:.0} times, to be visible", .{self.arrow_enlarged}) catch "";
-            ui.text(left_x, 372, message, .small, theme.text_dim);
+            ui.text(left_x, status_y, message, .small, theme.text_dim);
         } else if (self.arrow_enlarged < 0.95) {
-            ui.text(left_x, 372, "Arrow shortened, to fit", .small, theme.text_dim);
+            ui.text(left_x, status_y, "Arrow shortened, to fit", .small, theme.text_dim);
         }
 
         // What the markers are.
