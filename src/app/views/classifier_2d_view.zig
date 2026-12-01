@@ -540,14 +540,16 @@ pub const Classifier2dView = struct {
         ui.text(right_x + 150, 556, "next step", .small, theme.text_dim);
 
         const next = surface.step;
+        const gradient = std.fmt.bufPrint(&buffer, "Gradient size {d:.4}, with respect to all {d} weights", .{ next.gradient_size, session.net.parameterCount() }) catch "";
+        ui.text(right_x, 580, gradient, .small, theme.text_dim);
         const share: u32 = @intFromFloat(@round(100.0 * next.in_plane));
         const summary = std.fmt.bufPrint(&buffer, "Step length {d:.4}, {d}% of it within this slice", .{ next.length, share }) catch "";
-        ui.text(right_x, 580, summary, .small, theme.text_dim);
+        ui.text(right_x, 600, summary, .small, theme.text_dim);
         if (enlarged > 1.05) {
             const note = std.fmt.bufPrint(&buffer, "Arrow drawn {d:.0} times longer than the step, to be visible", .{enlarged}) catch "";
-            ui.text(right_x, 600, note, .small, theme.text_dim);
+            ui.text(right_x, 620, note, .small, theme.text_dim);
         } else if (enlarged < 0.95) {
-            ui.text(right_x, 600, "Arrow drawn shorter than the step, to fit", .small, theme.text_dim);
+            ui.text(right_x, 620, "Arrow drawn shorter than the step, to fit", .small, theme.text_dim);
         }
     }
 };
