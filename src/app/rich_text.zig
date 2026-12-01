@@ -6,6 +6,7 @@
 //!     e^z  e^{−z}        superscript: one character, or a group in braces
 //!     w_1  η_{t+1}       subscript, likewise
 //!     \frac{1}{1 + e^{−z}}   a fraction
+//!     \nabla             the gradient sign, which many fonts lack
 //!     {...}              a group; the braces are not drawn
 //!
 //! Everything else is drawn as written, spaces included. A letter standing
@@ -110,6 +111,13 @@ pub fn math(ui: *Ui, source: []const u8, style: Style, x: i32, baseline: i32, co
                     const part = fraction(ui, numerator.text, denominator.text, style, x + box.w, baseline, color);
                     box.include(part);
                     box.w += part.w;
+                } else if (std.mem.eql(u8, source[i + 1 .. end], "nabla")) {
+                    // As in TeX, a space that only ends the name is not drawn.
+                    i = if (end < source.len and source[end] == ' ') end + 1 else end;
+                    const font = style.upright();
+                    const width = ui.nabla(x + box.w, baseline, font, color);
+                    box.include(.{ .ascent = ui.inkAscent(font), .descent = 0 });
+                    box.w += width;
                 } else {
                     // Not a command this understands: skip the backslash and
                     // show the name, so that the mistake is seen.

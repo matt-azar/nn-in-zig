@@ -1,6 +1,7 @@
 //! The loss curve of a background training run.
 const std = @import("std");
 const Trainer = @import("../trainer.zig").Trainer;
+const schedule = @import("../schedule.zig");
 const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
@@ -68,13 +69,6 @@ pub fn draw(ui: *Ui, chart_rect: Rect, trainer: *const Trainer) void {
 
     // The learning rate now, or at the end of the run: shows the schedule at work.
     const rate = trainer.current_rate.load(.acquire);
-    const rate_text = std.fmt.bufPrint(&buffer, "rate {d:.[1]}", .{ rate, significantDecimals(rate) }) catch "";
+    const rate_text = std.fmt.bufPrint(&buffer, "rate {d:.[1]}", .{ rate, schedule.significantDecimals(rate) }) catch "";
     ui.textRight(chart_rect.x + chart_rect.w - 10, chart_rect.y + 44, rate_text, .small, theme.text_dim);
-}
-
-/// The number of decimals that shows three significant digits of `value`.
-fn significantDecimals(value: f32) usize {
-    if (!(value > 0.0) or !std.math.isFinite(value)) return 0;
-    const magnitude = @floor(@log10(value));
-    return @intFromFloat(std.math.clamp(2.0 - magnitude, 0.0, 12.0));
 }

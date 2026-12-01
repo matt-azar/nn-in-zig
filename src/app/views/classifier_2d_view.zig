@@ -9,6 +9,8 @@ const loss_surface_mod = @import("../loss_surface.zig");
 const LossSurface = loss_surface_mod.LossSurface;
 const help = @import("../help.zig");
 const boundary = @import("boundary.zig");
+const schedule_control = @import("schedule_control.zig");
+const schedule_mod = @import("../schedule.zig");
 const relief = @import("../relief.zig");
 const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
@@ -18,6 +20,17 @@ const theme = ui_mod.theme;
 const default_hidden = "16, 16";
 const default_learning_rate = "0.01";
 const max_layer_size = 128;
+/// The numbers of the schedules are per epoch, and an epoch here is only 400
+/// points, so training runs for hundreds of them.
+const schedule_defaults: schedule_control.Defaults = .{
+    .kind = .constant,
+    .exponential = "0.995",
+    .inverse_time = "0.01",
+    .cosine_period = "200",
+    .plateau = "0.5",
+};
+/// For the plateau schedule: the loss is averaged over this many epochs.
+const plateau_window = 10;
 
 /// Epochs trained per frame at each speed setting.
 const speeds = [_]u32{ 1, 4, 16 };
@@ -37,9 +50,12 @@ const field_x = left_x + 150;
 const hidden_field_rect: Rect = .{ .x = field_x, .y = 176, .w = 250, .h = 34 };
 const activation_rect: Rect = .{ .x = field_x, .y = 220, .w = 160, .h = 34 };
 const rate_field_rect: Rect = .{ .x = field_x, .y = 264, .w = 160, .h = 34 };
-const start_button_rect: Rect = .{ .x = left_x, .y = 362, .w = 128, .h = 42 };
-const step_button_rect: Rect = .{ .x = left_x + 136, .y = 362, .w = 128, .h = 42 };
-const reset_button_rect: Rect = .{ .x = left_x + 272, .y = 362, .w = 128, .h = 42 };
+const schedule_y = 308;
+const speed_y = 352;
+const start_button_rect: Rect = .{ .x = left_x, .y = 402, .w = 128, .h = 42 };
+const step_button_rect: Rect = .{ .x = left_x + 136, .y = 402, .w = 128, .h = 42 };
+const reset_button_rect: Rect = .{ .x = left_x + 272, .y = 402, .w = 128, .h = 42 };
+const statistics_y = 468;
 const plot_rect: Rect = .{ .x = right_x, .y = 112, .w = 400, .h = 400 };
 
 fn optionRect(index: usize, y: i32) Rect {
@@ -47,7 +63,7 @@ fn optionRect(index: usize, y: i32) Rect {
 }
 
 /// Widget identifiers; kept apart from those of the other tabs.
-const Id = enum(u32) { shape_first = 40, hidden = 50, activation, rate, speed_first = 55, start = 60, reset, show_boundary, show_surface, step };
+const Id = enum(u32) { shape_first = 40, hidden = 50, activation, rate, speed_first = 55, start = 60, reset, show_boundary, show_surface, step, schedule, schedule_number };
 
 /// What the right-hand card shows.
 const Plot = enum { boundary, surface };
@@ -81,7 +97,11 @@ pub const Classifier2dView = struct {
     hidden_field: ui_mod.TextField = .init(default_hidden),
     activation: nn.Activation = .relu,
     rate_field: ui_mod.TextField = .init(default_learning_rate),
+    /// The learning rate as entered: where the schedule starts from.
     learning_rate: f32 = 0.01,
+    schedule: schedule_control.ScheduleControl = .init(schedule_defaults),
+    /// The learning rate as the schedule changes it, with time in epochs.
+    rate: schedule_mod.Rate = .init(.constant, 0.01, 0, plateau_window),
     speed: usize = 0,
 
     session: ?Session = null,
@@ -181,6 +201,8 @@ pub const Classifier2dView = struct {
         if (self.session) |*old| old.deinit();
         self.session = session;
         self.boundary_dirty = true;
+        // The schedule starts over with the new network.
+        self.rate = .init(self.rate.schedule, self.learning_rate, 0, plateau_window);
 
         // The loss surface starts over from the new weights.
         if (self.surface) |*old| old.deinit();
@@ -205,9 +227,14 @@ pub const Classifier2dView = struct {
             self.setMessage(.warning, "Learning rate must be greater than 0 and at most 1.", .{});
             return false;
         }
+        const schedule = self.schedule.schedule(null) orelse {
+            self.setMessage(.warning, "{s}", .{self.schedule.requirement()});
+            return false;
+        };
         self.learning_rate = rate;
         // Changed layer settings take effect by starting over.
         if (!self.sessionMatchesSettings() and !self.rebuild()) return false;
+        self.rate.follow(schedule, rate, self.time());
         self.message_len = 0;
         ui.focus = null;
         return true;
@@ -240,18 +267,34 @@ pub const Classifier2dView = struct {
     pub fn update(self: *Classifier2dView) void {
         if (!self.running) return;
 
-        // The learning rate can be changed while training.
+        // The learning rate and its schedule can be changed while training.
+        // A setting that is not usable is ignored until it is.
         const rate = std.fmt.parseFloat(f32, self.rate_field.slice()) catch 0.0;
         if (rate > 0.0 and rate <= 1.0) self.learning_rate = rate;
+        self.rate.follow(self.schedule.schedule(null) orelse self.rate.schedule, self.learning_rate, self.time());
 
         self.train(speeds[self.speed]);
+    }
+
+    /// The time the schedule goes by: the number of epochs trained.
+    fn time(self: *const Classifier2dView) f32 {
+        const session = &(self.session orelse return 0.0);
+        return @floatFromInt(session.epoch);
+    }
+
+    /// The learning rate of the next epoch.
+    fn currentRate(self: *const Classifier2dView) f32 {
+        return self.rate.at(self.time());
     }
 
     /// Trains for `epochs` passes over the points and brings everything
     /// shown up to date.
     fn train(self: *Classifier2dView, epochs: u32) void {
         const session = &(self.session orelse return);
-        for (0..epochs) |_| session.trainEpoch(self.learning_rate);
+        for (0..epochs) |_| {
+            session.trainEpoch(self.currentRate());
+            self.rate.observe(session.training_loss);
+        }
         session.evaluate();
         self.boundary_dirty = true;
         if (self.surface) |*surface| surface.record(&session.net);
@@ -301,10 +344,13 @@ pub const Classifier2dView = struct {
         ui.text(left_x, 272, "Learning rate", .body, theme.text);
         ui.textField(id(.rate), rate_field_rect, &self.rate_field, .decimal, true);
 
-        ui.text(left_x, 316, "Speed", .body, theme.text);
+        ui.labelWithHelp(left_x, schedule_y + 8, "Rate schedule", .body, theme.text, &help.schedule);
+        self.schedule.draw(ui, id(.schedule), id(.schedule_number), field_x, schedule_y, true);
+
+        ui.text(left_x, speed_y + 8, "Speed", .body, theme.text);
         for (speed_labels, 0..) |label, i| {
             const widget = id(.speed_first) + @as(u32, @intCast(i));
-            if (ui.toggle(widget, optionRect(i, 308), label, self.speed == i, true)) self.speed = i;
+            if (ui.toggle(widget, optionRect(i, speed_y), label, self.speed == i, true)) self.speed = i;
         }
 
         const start_label = if (self.running) "Pause" else if (self.session != null and self.session.?.epoch > 0) "Continue" else "Start";
@@ -323,17 +369,22 @@ pub const Classifier2dView = struct {
                 .{ .label = "Loss", .x = left_x + 140 },
                 .{ .label = "Accuracy", .x = left_x + 280 },
             };
-            for (columns) |column| ui.text(column.x, 432, column.label, .small, theme.text_dim);
-            ui.text(columns[0].x, 452, std.fmt.bufPrint(&buffer, "{d}", .{session.epoch}) catch "", .heading, theme.text);
-            ui.text(columns[1].x, 452, std.fmt.bufPrint(&buffer, "{d:.4}", .{session.loss}) catch "", .heading, theme.text);
-            ui.text(columns[2].x, 452, std.fmt.bufPrint(&buffer, "{d:.1}%", .{session.accuracy}) catch "", .heading, theme.text);
+            for (columns) |column| ui.text(column.x, statistics_y, column.label, .small, theme.text_dim);
+            ui.text(columns[0].x, statistics_y + 20, std.fmt.bufPrint(&buffer, "{d}", .{session.epoch}) catch "", .heading, theme.text);
+            ui.text(columns[1].x, statistics_y + 20, std.fmt.bufPrint(&buffer, "{d:.4}", .{session.loss}) catch "", .heading, theme.text);
+            ui.text(columns[2].x, statistics_y + 20, std.fmt.bufPrint(&buffer, "{d:.1}%", .{session.accuracy}) catch "", .heading, theme.text);
+
+            // The learning rate now: shows the schedule at work.
+            const rate = self.currentRate();
+            const rate_text = std.fmt.bufPrint(&buffer, "Learning rate now {d:.[1]}", .{ rate, schedule_mod.significantDecimals(rate) }) catch "";
+            ui.text(left_x, statistics_y + 62, rate_text, .small, theme.text_dim);
 
             var arch_buffer: [64]u8 = undefined;
             var writer: std.Io.Writer = .fixed(&buffer);
             writer.print("{s}", .{session.net.describe(&arch_buffer)}) catch {};
             if (session.net.firstActivation()) |activation| writer.print(", {s}", .{activation.label()}) catch {};
             writer.print(", {d} parameters", .{session.net.parameterCount()}) catch {};
-            ui.text(left_x, 500, writer.buffered(), .small, theme.text_dim);
+            ui.text(left_x, statistics_y + 84, writer.buffered(), .small, theme.text_dim);
         }
 
         const message_color = switch (self.message_kind) {
@@ -431,7 +482,7 @@ pub const Classifier2dView = struct {
         });
 
         // Compute a little more of the picture every frame.
-        if (surface.advance(&session.net, &session.points, self.learning_rate, surface_rows_per_frame)) {
+        if (surface.advance(&session.net, &session.points, self.currentRate(), surface_rows_per_frame)) {
             self.renderSurface(surface);
         }
         if (!surface.have_values) {

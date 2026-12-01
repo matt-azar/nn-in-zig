@@ -19,6 +19,9 @@ pub const Session = struct {
     prng: std.Random.DefaultPrng,
     /// Number of passes over the points so far.
     epoch: u32,
+    /// Mean loss over the points during the most recent `trainEpoch`, each
+    /// measured just before the step taken for that point.
+    training_loss: f32,
     /// Mean loss and accuracy (in percent) over the points, from the most
     /// recent `evaluate`.
     loss: f32,
@@ -42,6 +45,7 @@ pub const Session = struct {
             .order = undefined,
             .prng = std.Random.DefaultPrng.init(seed ^ 0x2545f491),
             .epoch = 0,
+            .training_loss = 0,
             .loss = 0,
             .accuracy = 0,
         };
@@ -58,11 +62,14 @@ pub const Session = struct {
     /// random order.
     pub fn trainEpoch(self: *Session, learning_rate: f32) void {
         self.prng.random().shuffle(u16, &self.order);
+        var loss: f32 = 0;
         for (self.order) |index| {
             const input = &self.points.positions[index];
             self.net.forward(input, 0.0, .Training);
+            loss += self.net.cost(self.points.labels[index]);
             self.net.backpropagate(input, self.points.labels[index], learning_rate);
         }
+        self.training_loss = loss / point_count;
         self.epoch += 1;
     }
 

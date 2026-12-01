@@ -27,6 +27,14 @@ const default_code_size = "2";
 const default_epochs = "5";
 const default_learning_rate = "0.0003";
 const max_layer_size = 1024;
+/// The numbers of the schedules are per epoch. The cosine wave spans the run.
+const schedule_defaults: schedule_control.Defaults = .{
+    .kind = .exponential,
+    .exponential = "0.9",
+    .inverse_time = "0.5",
+    .cosine_period = null,
+    .plateau = "0.5",
+};
 
 const side = 28;
 const image_size = side * side;
@@ -112,7 +120,7 @@ pub const AutoencoderView = struct {
     activation: nn.Activation = .relu,
     epochs_field: ui_mod.TextField = .init(default_epochs),
     rate_field: ui_mod.TextField = .init(default_learning_rate),
-    schedule: schedule_control.ScheduleControl = .{},
+    schedule: schedule_control.ScheduleControl = .init(schedule_defaults),
 
     /// The codes of the first `map_points` test digits, valid when the code
     /// size is 2 and `have_map` is set.
@@ -273,7 +281,7 @@ pub const AutoencoderView = struct {
             self.setMessage(.warning, "Learning rate must be greater than 0 and at most 1.", .{});
             return;
         }
-        const schedule = self.schedule.schedule() orelse {
+        const schedule = self.schedule.schedule(@floatFromInt(epochs)) orelse {
             self.setMessage(.warning, "{s}", .{self.schedule.requirement()});
             return;
         };
