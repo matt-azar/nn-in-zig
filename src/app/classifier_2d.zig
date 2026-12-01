@@ -78,13 +78,6 @@ pub const Session = struct {
         self.loss = loss / point_count;
         self.accuracy = 100.0 * @as(f32, @floatFromInt(correct)) / point_count;
     }
-
-    /// The probability the network gives class 1 at the point (x, y).
-    pub fn probabilityAt(self: *Session, x: f32, y: f32) f32 {
-        const input = [2]f32{ x, y };
-        self.net.forward(&input, 0.0, .Inference);
-        return self.net.output()[1];
-    }
 };
 
 const testing = std.testing;

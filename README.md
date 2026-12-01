@@ -10,7 +10,7 @@ The program implements a small neural network framework: networks built from ful
 -   **Ideal Digits**: see what each digit looks like to the model.
 -   **Autoencoder**: train a network to compress each digit to two numbers and rebuild it, then explore the map of digits it produces.
 -   **2D Classifier**: watch a tiny network learn to separate two classes of points in the plane.
--   **Descent**: watch gradient descent find the minimum of a loss surface, drawn in three dimensions.
+-   **Descent**: watch gradient descent on a loss surface drawn in three dimensions, for simple models and for slices through real networks.
 
 The program runs on Linux and Windows. I don't know if it will work without modifications on macOS.
 
@@ -138,26 +138,21 @@ Things to try: XOR with no hidden layers (a straight line cannot separate it), o
 
 ### Descent
 
-Gradient descent on models with only two weights. With two weights the loss is a surface that can be drawn completely, so this tab shows what "descending the loss surface" means: on the left as a contour map seen from above, on the right in three dimensions (drag to rotate).
+What "descending the loss surface" means, shown on the left as a contour map seen from above and on the right in three dimensions (drag to rotate). The ball is at the current weights, the white line is the path so far and the arrow is the next step. A small picture at the top right shows the model itself with those weights, so you can see what a place on the surface stands for.
 
--   Pick a surface. **Bowl** fits a line to points and has one minimum. **Ravine** fits the same line to points that are not centered around zero, which gives a long narrow valley. **Saddle** is a network with one hidden neuron: two equally good minima with a saddle point between them.
+The first row of buttons selects models with only two weights, whose whole loss surface can be drawn:
+
+-   **Bowl**: linear regression, a line fitted to 24 points. One minimum.
+-   **Ravine**: the same fit to points that are not centered around zero, which gives a long narrow valley.
+-   **Saddle**: a network with one hidden neuron: two equally good minima with a saddle point between them.
+
+The second row selects real networks: the **Spiral**, **Circles** and **XOR** classifiers of the 2D Classifier tab (354 weights), and a **Digits** network that reads MNIST digits (12,730 weights). A surface over that many weights cannot be drawn, so the program trains the network three times from different random starting weights and shows the loss on the plane that passes through the three results (marked A, B and C). Every place on that surface is a complete set of weights, and its height is the real loss of the network with those weights. **New surface** trains three new networks, so no two surfaces are the same.
+
 -   **Step** takes one step of gradient descent: the weights move against the gradient, by the learning rate times its size. **Start** (or `Space`) takes steps continuously and **Reset** goes back to the start.
--   The ball is at the current weights, the white line is the path so far and the arrow is the next step.
 -   Click or drag on the map to start from somewhere else.
+-   On a network surface the ball does gradient descent within the plane, using the part of the real gradient (from backpropagation) that lies along it. Real training is not confined to a plane, so this shows the shape of the loss, not the route training took.
 
-Things to try: a learning rate of `0.9` on the bowl (the steps overshoot and zigzag) and `1.1` (they diverge); the ravine one step at a time, to see descent bounce between the walls while it creeps along the floor; on the saddle, starts above and below the middle of the map, which end in different minima.
-
-## The network
-
-The `nn` module in `src/nn/` depends only on the Zig standard library and can be used on its own:
-
--   Any number of hidden layers, each with its own size and activation: fully connected, convolution (square kernel, stride 1, no padding) and max pooling.
--   Three kinds of output layer: softmax with cross-entropy for classification, sigmoid with binary cross-entropy for targets between 0 and 1 (such as images), and linear with squared error.
--   Stochastic gradient descent, with optional dropout.
--   Single precision (`f32`) with vectorized inner loops. On my PC an MNIST epoch with the default layers takes well under a second.
--   Gradients with respect to the input as well as the weights, which is what the Activations and Ideal Digits tabs use.
--   The gradients are verified in the unit tests against numerical derivatives, for every layer type, activation function and output layer.
--   Models are saved in a small binary format with a header that records the layers and activations.
+Things to try: a learning rate of `0.9` on the bowl (the steps overshoot and zigzag) and `1.1` (they diverge); the ravine one step at a time; on a network surface, starts on different sides of the middle, which roll into different basins, while the small picture shows the classifier forming.
 
 ## Project layout
 
@@ -176,12 +171,13 @@ The source is split into a library and an application. The library parts have no
     -   `autoencoder.zig`: building autoencoders and running their two halves.
     -   `classifier_2d.zig`: training on the point sets of the 2D Classifier tab.
     -   `loss_surface.zig`: the loss surface of a 2D classifier network.
-    -   `descent.zig`: gradient descent on the two-weight models of the Descent tab.
+    -   `descent.zig`: gradient descent on a loss surface, and the two-weight models of the Descent tab.
+    -   `weight_plane.zig`: the plane through three trained networks that the Descent tab shows for a network.
     -   `relief.zig`, `color.zig`: drawing a height field as a contour map.
     -   `drawing.zig`: the digit being drawn, shared by the tabs that show it.
     -   `canvas.zig`, `preprocess.zig`: the drawing canvas and the centering of drawn digits.
     -   `ui.zig`: a small widget layer (buttons, text fields, tabs) on top of SDL2.
     -   `help.zig`: the text of the help popups.
-    -   `views/`: one file per tab.
+    -   `views/`: one file per tab, and the drawing code that tabs share.
     -   `sdl.h`: the SDL2 headers that the build translates to Zig.
 -   `packaging/`: the note and release text that go with the Windows download.

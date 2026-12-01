@@ -720,6 +720,58 @@ pub fn NetworkOf(comptime Float: type) type {
             }
         }
 
+        /// Adds the gradient of the loss with respect to every weight and
+        /// bias to `out`, in the order of `getParameters`. Uses the
+        /// gradients from `computeGradients`; `input` must be the input of
+        /// the forward pass. Adding up over several inputs gives the
+        /// gradient of their total loss.
+        pub fn accumulateGradients(self: *const Self, input: []const Float, out: []Float) void {
+            std.debug.assert(out.len == self.parameterCount());
+            var offset: usize = 0;
+            var layer_input = input;
+            for (self.layers) |*layer| {
+                const weights_out = out[offset..][0..layer.weights.len];
+                offset += layer.weights.len;
+                const biases_out = out[offset..][0..layer.biases.len];
+                offset += layer.biases.len;
+                switch (layer.kind) {
+                    .dense => for (layer.delta, biases_out, 0..) |delta, *bias, i| {
+                        if (delta == 0) continue;
+                        bias.* += delta;
+                        axpy(weights_out[i * layer.inputs ..][0..layer.inputs], delta, layer_input);
+                    },
+                    .conv => accumulateConvGradients(layer, layer_input, weights_out, biases_out),
+                    .max_pool => {},
+                }
+                layer_input = layer.activations;
+            }
+        }
+
+        fn accumulateConvGradients(layer: *const Layer, input: []const Float, weights_out: []Float, biases_out: []Float) void {
+            const in = layer.in_shape;
+            const out = layer.out_shape;
+            const k = layer.kernel;
+            const plane = out.height * out.width;
+
+            for (0..out.channels) |filter| {
+                const delta_plane = layer.delta[filter * plane ..][0..plane];
+                for (delta_plane) |delta| biases_out[filter] += delta;
+
+                for (0..in.channels) |channel| {
+                    const kernel_out = weights_out[(filter * in.channels + channel) * k * k ..][0 .. k * k];
+                    for (0..k) |ky| {
+                        for (0..k) |kx| {
+                            // As in `applyConvGradients`.
+                            for (0..out.height) |y| {
+                                const in_row = input[(channel * in.height + y + ky) * in.width + kx ..][0..out.width];
+                                kernel_out[ky * k + kx] += dot(delta_plane[y * out.width ..][0..out.width], in_row);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         fn applyConvGradients(layer: *Layer, input: []const Float, learning_rate: Float) void {
             const in = layer.in_shape;
             const out = layer.out_shape;
@@ -1377,6 +1429,46 @@ test "parameters can be read and written as one list" {
         try testing.expectEqualSlices(f32, a.weights, b.weights);
         try testing.expectEqualSlices(f32, a.biases, b.biases);
     }
+}
+
+test "accumulated gradients are what a gradient step subtracts" {
+    const Net = NetworkOf(f64);
+    const hidden = [_]LayerSpec{
+        .{ .kind = .conv, .size = 3, .kernel = 3 },
+        .{ .kind = .max_pool, .size = 2 },
+        .{ .size = 5, .activation = .tanh },
+    };
+    var net = try Net.initShaped(testing.allocator, .{ .channels = 1, .height = 8, .width = 8 }, &hidden, 4, 21);
+    defer net.deinit();
+    net.initializeParameters();
+
+    var prng = std.Random.DefaultPrng.init(5);
+    var input: [64]f64 = undefined;
+    for (&input) |*value| value.* = prng.random().float(f64);
+
+    const count = net.parameterCount();
+    const before = try testing.allocator.alloc(f64, count);
+    defer testing.allocator.free(before);
+    const after = try testing.allocator.alloc(f64, count);
+    defer testing.allocator.free(after);
+    const gradient = try testing.allocator.alloc(f64, count);
+    defer testing.allocator.free(gradient);
+    @memset(gradient, 0);
+
+    net.getParameters(before);
+    net.forward(&input, 0.0, .Inference);
+    net.computeGradients(2);
+    net.accumulateGradients(&input, gradient);
+    // A step with learning rate 1 subtracts the gradient.
+    net.applyGradients(&input, 1.0);
+    net.getParameters(after);
+
+    var largest: f64 = 0;
+    for (before, after, gradient) |b, a, g| {
+        try testing.expectApproxEqAbs(b - a, g, 1e-12);
+        largest = @max(largest, @abs(g));
+    }
+    try testing.expect(largest > 1e-4);
 }
 
 test "a gradient step reduces the loss" {

@@ -8,11 +8,11 @@ const Session = classifier_2d.Session;
 const loss_surface_mod = @import("../loss_surface.zig");
 const LossSurface = loss_surface_mod.LossSurface;
 const help = @import("../help.zig");
+const boundary = @import("boundary.zig");
 const relief = @import("../relief.zig");
 const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
-const Color = ui_mod.Color;
 const theme = ui_mod.theme;
 
 const default_hidden = "16, 16";
@@ -266,27 +266,8 @@ pub const Classifier2dView = struct {
     fn renderBoundary(self: *Classifier2dView) void {
         const session = &(self.session orelse return);
         var pixels: [grid * grid]u32 = undefined;
-        for (0..grid) |row| {
-            // The y axis points up.
-            const y = 1.0 - 2.0 * (@as(f32, @floatFromInt(row)) + 0.5) / grid;
-            for (0..grid) |column| {
-                const x = -1.0 + 2.0 * (@as(f32, @floatFromInt(column)) + 0.5) / grid;
-                const probability = session.probabilityAt(x, y);
-                // The class color, brighter where the network is more confident.
-                const tint = if (probability >= 0.5) theme.class_b else theme.class_a;
-                const confidence = @abs(2.0 * probability - 1.0);
-                pixels[row * grid + column] = shade(tint, 0.12 + 0.38 * confidence);
-            }
-        }
+        boundary.render(&session.net, &pixels, grid);
         _ = c.SDL_UpdateTexture(self.boundary_texture, null, &pixels, grid * @sizeOf(u32));
-    }
-
-    fn shade(color: Color, amount: f32) u32 {
-        const base = theme.field;
-        const r: u32 = @intFromFloat(@as(f32, @floatFromInt(base.r)) + (@as(f32, @floatFromInt(color.r)) - @as(f32, @floatFromInt(base.r))) * amount);
-        const g: u32 = @intFromFloat(@as(f32, @floatFromInt(base.g)) + (@as(f32, @floatFromInt(color.g)) - @as(f32, @floatFromInt(base.g))) * amount);
-        const b: u32 = @intFromFloat(@as(f32, @floatFromInt(base.b)) + (@as(f32, @floatFromInt(color.b)) - @as(f32, @floatFromInt(base.b))) * amount);
-        return 0xFF000000 | (r << 16) | (g << 8) | b;
     }
 
     // ---- drawing ----
@@ -387,16 +368,7 @@ pub const Classifier2dView = struct {
         _ = c.SDL_RenderCopy(self.renderer, self.boundary_texture, null, &dst);
         ui.strokeRect(plot_rect.inset(-1), theme.border);
 
-        if (self.session) |*session| {
-            for (session.points.positions, session.points.labels) |position, label| {
-                const half_w: f32 = @floatFromInt(@divTrunc(plot_rect.w, 2));
-                const half_h: f32 = @floatFromInt(@divTrunc(plot_rect.h, 2));
-                const px = plot_rect.x + @as(i32, @intFromFloat((position[0] + 1.0) * half_w));
-                const py = plot_rect.y + @as(i32, @intFromFloat((1.0 - position[1]) * half_h));
-                ui.fillRect(.{ .x = px - 3, .y = py - 3, .w = 7, .h = 7 }, theme.field);
-                ui.fillRect(.{ .x = px - 2, .y = py - 2, .w = 5, .h = 5 }, if (label == 0) theme.class_a else theme.class_b);
-            }
-        }
+        if (self.session) |*session| boundary.drawPoints(ui, plot_rect, &session.points, 5);
 
         // Legend.
         ui.fillRect(.{ .x = right_x, .y = 534, .w = 12, .h = 12 }, theme.class_a);

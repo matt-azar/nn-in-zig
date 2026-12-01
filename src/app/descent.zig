@@ -1,13 +1,15 @@
-//! Gradient descent on models with exactly two weights.
+//! Gradient descent on a loss that depends on two numbers, so that it can be
+//! drawn as a surface with the path of descent lying exactly on it.
 //!
-//! With two weights the loss is a function of two numbers, so it can be
-//! drawn completely, as a surface, and the path gradient descent takes lies
-//! exactly on that surface. (For a real network the same picture can only be
-//! a slice through a space of many more dimensions.)
+//! The surface is either the whole loss surface of a model with exactly two
+//! weights, or a plane through the weight space of a real network (see
+//! weight_plane.zig), where the two numbers say where on the plane the
+//! weights are.
 const std = @import("std");
+const WeightPlane = @import("weight_plane.zig").WeightPlane;
 
-/// The problems on offer.
-pub const Kind = enum {
+/// The models with two weights.
+pub const ModelKind = enum {
     /// Fit a line y = w1 * x + w2 to points with x around zero. The loss is
     /// a bowl.
     bowl,
@@ -19,7 +21,7 @@ pub const Kind = enum {
     /// biases. The loss has a saddle at the origin and two equal minima.
     saddle,
 
-    pub fn label(self: Kind) []const u8 {
+    pub fn label(self: ModelKind) []const u8 {
         return switch (self) {
             .bowl => "Bowl",
             .ravine => "Ravine",
@@ -28,7 +30,7 @@ pub const Kind = enum {
     }
 
     /// The model being fitted, for display.
-    pub fn formula(self: Kind) []const u8 {
+    pub fn formula(self: ModelKind) []const u8 {
         return switch (self) {
             .bowl, .ravine => "y = w1 · x + w2",
             .saddle => "y = w2 · tanh(w1 · x)",
@@ -36,14 +38,14 @@ pub const Kind = enum {
     }
 };
 
-pub const kinds = [_]Kind{ .bowl, .ravine, .saddle };
+pub const model_kinds = [_]ModelKind{ .bowl, .ravine, .saddle };
 
 pub const sample_count = 24;
 
 /// A model with two weights, the data it is fitted to, and the part of
 /// weight space that is shown.
-pub const Problem = struct {
-    kind: Kind,
+pub const Model = struct {
+    kind: ModelKind,
     xs: [sample_count]f32,
     ys: [sample_count]f32,
     /// The middle of the region shown, and half its extent, per weight.
@@ -54,11 +56,11 @@ pub const Problem = struct {
     /// A learning rate that shows the problem well.
     default_rate: f32,
 
-    pub fn init(kind: Kind) Problem {
+    pub fn init(kind: ModelKind) Model {
         // The data is fixed, so that the surface is the same every time.
         var prng = std.Random.DefaultPrng.init(0x5eed + @as(u64, @backingInt(kind)));
         const random = prng.random();
-        var problem: Problem = switch (kind) {
+        var model: Model = switch (kind) {
             .bowl => .{
                 .kind = kind,
                 .xs = undefined,
@@ -87,7 +89,7 @@ pub const Problem = struct {
                 .default_rate = 0.1,
             },
         };
-        for (&problem.xs, &problem.ys, 0..) |*x, *y, i| {
+        for (&model.xs, &model.ys, 0..) |*x, *y, i| {
             const t = @as(f32, @floatFromInt(i)) / (sample_count - 1);
             const noise = random.floatNorm(f32) * 0.1;
             switch (kind) {
@@ -105,25 +107,29 @@ pub const Problem = struct {
                 },
             }
         }
-        return problem;
+        return model;
+    }
+
+    /// What the model with weights `w` predicts for the input `x`.
+    pub fn predict(self: *const Model, w: [2]f32, x: f32) f32 {
+        return switch (self.kind) {
+            .bowl, .ravine => w[0] * x + w[1],
+            .saddle => w[1] * std.math.tanh(w[0] * x),
+        };
     }
 
     /// The mean squared error of the model with weights `w`.
-    pub fn loss(self: *const Problem, w: [2]f32) f32 {
+    pub fn loss(self: *const Model, w: [2]f32) f32 {
         var total: f32 = 0;
         for (self.xs, self.ys) |x, y| {
-            const prediction = switch (self.kind) {
-                .bowl, .ravine => w[0] * x + w[1],
-                .saddle => w[1] * std.math.tanh(w[0] * x),
-            };
-            const residual = prediction - y;
+            const residual = self.predict(w, x) - y;
             total += residual * residual;
         }
         return total / sample_count;
     }
 
     /// The gradient of `loss`: its derivative with respect to each weight.
-    pub fn gradient(self: *const Problem, w: [2]f32) [2]f32 {
+    pub fn gradient(self: *const Model, w: [2]f32) [2]f32 {
         var g: [2]f32 = .{ 0, 0 };
         for (self.xs, self.ys) |x, y| {
             switch (self.kind) {
@@ -142,19 +148,51 @@ pub const Problem = struct {
         }
         return .{ g[0] / sample_count, g[1] / sample_count };
     }
+};
 
-    /// Weights to coordinates from -1 to 1 across the region shown.
-    pub fn toUnit(self: *const Problem, w: [2]f32) [2]f32 {
-        return .{
-            (w[0] - self.center[0]) / self.half_range[0],
-            (w[1] - self.center[1]) / self.half_range[1],
+/// What gradient descent runs on: a loss that depends on two numbers.
+pub const Surface = union(enum) {
+    /// The loss of a model with two weights.
+    model: Model,
+    /// The loss of a network whose weights are a point of a plane.
+    plane: *WeightPlane,
+
+    pub const Evaluation = struct {
+        loss: f32,
+        gradient: [2]f32,
+        /// For a network: the share of its data it classifies correctly.
+        accuracy: ?f32 = null,
+    };
+
+    pub fn loss(self: Surface, w: [2]f32) f32 {
+        return switch (self) {
+            .model => |*model| model.loss(w),
+            .plane => |plane| plane.loss(w),
         };
     }
 
-    pub fn fromUnit(self: *const Problem, unit: [2]f32) [2]f32 {
-        return .{
-            self.center[0] + unit[0] * self.half_range[0],
-            self.center[1] + unit[1] * self.half_range[1],
+    pub fn evaluate(self: Surface, w: [2]f32) Evaluation {
+        switch (self) {
+            .model => |*model| return .{ .loss = model.loss(w), .gradient = model.gradient(w) },
+            .plane => |plane| {
+                const result = plane.evaluate(w);
+                return .{ .loss = result.loss, .gradient = result.gradient, .accuracy = result.accuracy };
+            },
+        }
+    }
+
+    /// The middle of the region shown, and half its extent, per coordinate.
+    pub fn center(self: Surface) [2]f32 {
+        return switch (self) {
+            .model => |model| model.center,
+            .plane => .{ 0, 0 },
+        };
+    }
+
+    pub fn halfRange(self: Surface) [2]f32 {
+        return switch (self) {
+            .model => |model| model.half_range,
+            .plane => |plane| .{ plane.half_range, plane.half_range },
         };
     }
 };
@@ -163,11 +201,13 @@ pub const Problem = struct {
 pub const grid = 41;
 const max_path = 2048;
 
-/// A run of gradient descent on a problem, with the surface it runs on.
+/// A run of gradient descent on a surface.
 pub const Descent = struct {
-    problem: Problem,
-    /// The current weights.
+    surface: Surface,
+    /// The current weights (for a network: the place on the plane).
     w: [2]f32,
+    /// The loss and its gradient at `w`.
+    now: Surface.Evaluation,
     steps: u32,
     /// The weights went outside any reasonable range: the learning rate is
     /// too large for this surface.
@@ -180,67 +220,132 @@ pub const Descent = struct {
     /// Only every `path_stride`-th step is kept once the path is long.
     path_stride: u32,
 
-    /// The height of the surface at each grid point, from 0 to 1, row by row.
-    /// Row 0 is the largest w2 (the top of a map); column 0 the smallest w1.
+    /// The loss at each grid point, row by row. Row 0 is the largest second
+    /// coordinate (the top of a map); column 0 the smallest first coordinate.
+    /// Only the first `rows_sampled` rows are filled in.
+    losses: [grid * grid]f32,
+    rows_sampled: usize,
+    /// Once all rows are sampled: the height of the surface at each grid
+    /// point, from 0 to 1, and the smallest and largest loss on the grid.
     heights: [grid * grid]f32,
-    /// The largest loss on the grid, and the scale used to compress heights.
+    loss_min: f32,
     loss_max: f32,
-    loss_scale: f32,
+    /// Added to losses before taking their logarithm for the height.
+    loss_floor: f32,
 
-    pub fn init(kind: Kind) Descent {
+    /// Descent on `surface` from `start`. The surface itself still has to be
+    /// sampled, with `sampleRows`, before its heights can be used.
+    pub fn init(surface: Surface, start: [2]f32) Descent {
         var descent: Descent = .{
-            .problem = Problem.init(kind),
+            .surface = surface,
             .w = undefined,
+            .now = undefined,
             .steps = 0,
             .diverged = false,
             .path = undefined,
             .path_len = 0,
             .path_stride = 1,
+            .losses = undefined,
+            .rows_sampled = 0,
             .heights = undefined,
+            .loss_min = 0,
             .loss_max = 0,
-            .loss_scale = 1,
+            .loss_floor = 1,
         };
-        descent.sampleSurface();
-        descent.restart(descent.problem.start);
+        descent.restart(start);
         return descent;
     }
 
-    fn sampleSurface(self: *Descent) void {
-        var losses: [grid * grid]f32 = undefined;
-        self.loss_max = 0;
-        for (0..grid) |row| {
+    /// Descent on a two-weight model from its default start, fully sampled.
+    pub fn initModel(kind: ModelKind) Descent {
+        const model = Model.init(kind);
+        var descent = init(.{ .model = model }, model.start);
+        descent.sampleRows(grid);
+        return descent;
+    }
+
+    /// Whether the whole surface has been sampled.
+    pub fn ready(self: *const Descent) bool {
+        return self.rows_sampled == grid;
+    }
+
+    /// Computes the loss on up to `count` more rows of the grid. Sampling a
+    /// network's surface takes a while, so it is done a few rows at a time.
+    pub fn sampleRows(self: *Descent, count: usize) void {
+        if (self.ready()) return;
+        const last: usize = @min(self.rows_sampled + count, grid);
+        for (self.rows_sampled..last) |row| {
             const v = 1.0 - 2.0 * @as(f32, @floatFromInt(row)) / (grid - 1);
             for (0..grid) |column| {
                 const u = -1.0 + 2.0 * @as(f32, @floatFromInt(column)) / (grid - 1);
-                const value = self.problem.loss(self.problem.fromUnit(.{ u, v }));
-                losses[row * grid + column] = value;
-                self.loss_max = @max(self.loss_max, value);
+                self.losses[row * grid + column] = self.surface.loss(self.fromUnit(.{ u, v }));
             }
         }
+        self.rows_sampled = last;
+        if (!self.ready()) return;
+
+        self.loss_min = std.math.inf(f32);
+        self.loss_max = 0;
+        for (self.losses) |value| {
+            if (!std.math.isFinite(value)) continue;
+            self.loss_min = @min(self.loss_min, value);
+            self.loss_max = @max(self.loss_max, value);
+        }
         // Heights are compressed, or the steep edges would dwarf the valley
-        // floor where everything of interest happens.
-        self.loss_scale = @max(self.loss_max * 0.04, 1e-6);
-        for (losses, &self.heights) |value, *h| h.* = self.heightOfLoss(value);
+        // floors where everything of interest happens.
+        const share: f32 = switch (self.surface) {
+            .model => 0.04,
+            .plane => 0.02,
+        };
+        self.loss_floor = @max(self.loss_max * share, 1e-6);
+        for (self.losses, &self.heights) |value, *h| h.* = self.heightOfLoss(value);
     }
 
-    /// The height, from 0 to 1, at which a loss is drawn.
+    /// The height, from 0 to 1, at which a loss is drawn: the lowest loss
+    /// on the grid at 0, the highest at 1, on a logarithmic scale between.
     pub fn heightOfLoss(self: *const Descent, value: f32) f32 {
-        const top = @log(1.0 + self.loss_max / self.loss_scale);
-        return std.math.clamp(@log(1.0 + @max(value, 0.0) / self.loss_scale) / top, 0.0, 1.0);
+        if (!std.math.isFinite(value)) return 1.0;
+        const bottom = self.loss_min + self.loss_floor;
+        const top = @log((self.loss_max + self.loss_floor) / bottom);
+        if (!(top > 0)) return 0.0;
+        return std.math.clamp(@log((@max(value, 0.0) + self.loss_floor) / bottom) / top, 0.0, 1.0);
     }
 
-    /// The height of the surface above the weights `w`.
+    /// The height of the surface as it is drawn above the weights `w`:
+    /// between grid points it is interpolated, and outside the region shown
+    /// it is that of the nearest edge. The surface must be `ready`.
     pub fn heightAt(self: *const Descent, w: [2]f32) f32 {
-        return self.heightOfLoss(self.problem.loss(w));
+        const unit = self.toUnit(w);
+        const cells: f32 = grid - 1;
+        const gx = std.math.clamp((unit[0] + 1.0) * 0.5 * cells, 0.0, cells);
+        const gy = std.math.clamp((1.0 - unit[1]) * 0.5 * cells, 0.0, cells);
+        if (!std.math.isFinite(gx) or !std.math.isFinite(gy)) return 1.0;
+        const column: usize = @min(@as(usize, @intFromFloat(gx)), grid - 2);
+        const row: usize = @min(@as(usize, @intFromFloat(gy)), grid - 2);
+        const fx = gx - @as(f32, @floatFromInt(column));
+        const fy = gy - @as(f32, @floatFromInt(row));
+        const upper = self.heights[row * grid + column] * (1.0 - fx) + self.heights[row * grid + column + 1] * fx;
+        const lower = self.heights[(row + 1) * grid + column] * (1.0 - fx) + self.heights[(row + 1) * grid + column + 1] * fx;
+        return upper * (1.0 - fy) + lower * fy;
     }
 
-    pub fn currentLoss(self: *const Descent) f32 {
-        return self.problem.loss(self.w);
+    /// Weights to coordinates from -1 to 1 across the region shown.
+    pub fn toUnit(self: *const Descent, w: [2]f32) [2]f32 {
+        const center = self.surface.center();
+        const half_range = self.surface.halfRange();
+        return .{ (w[0] - center[0]) / half_range[0], (w[1] - center[1]) / half_range[1] };
+    }
+
+    pub fn fromUnit(self: *const Descent, unit: [2]f32) [2]f32 {
+        const center = self.surface.center();
+        const half_range = self.surface.halfRange();
+        return .{ center[0] + unit[0] * half_range[0], center[1] + unit[1] * half_range[1] };
     }
 
     /// Starts over from the weights `start`.
     pub fn restart(self: *Descent, start: [2]f32) void {
         self.w = start;
+        self.now = self.surface.evaluate(start);
         self.steps = 0;
         self.diverged = false;
         self.path[0] = start;
@@ -251,19 +356,25 @@ pub const Descent = struct {
     /// Where one step with this learning rate would take the weights:
     /// w - rate * gradient.
     pub fn nextWeights(self: *const Descent, learning_rate: f32) [2]f32 {
-        const g = self.problem.gradient(self.w);
+        const g = self.now.gradient;
         return .{ self.w[0] - learning_rate * g[0], self.w[1] - learning_rate * g[1] };
     }
 
     /// Takes one step of gradient descent.
     pub fn step(self: *Descent, learning_rate: f32) void {
         if (self.diverged) return;
-        self.w = self.nextWeights(learning_rate);
+        const next = self.nextWeights(learning_rate);
         self.steps += 1;
 
-        const unit = self.problem.toUnit(self.w);
+        const unit = self.toUnit(next);
         const far = 50.0;
         if (!std.math.isFinite(unit[0]) or !std.math.isFinite(unit[1]) or @abs(unit[0]) > far or @abs(unit[1]) > far) {
+            self.diverged = true;
+            return;
+        }
+        self.w = next;
+        self.now = self.surface.evaluate(next);
+        if (!std.math.isFinite(self.now.loss)) {
             self.diverged = true;
             return;
         }
@@ -292,18 +403,18 @@ pub const Descent = struct {
 const testing = std.testing;
 
 test "the gradient matches a numerical derivative" {
-    for (kinds) |kind| {
-        const problem = Problem.init(kind);
-        const points = [_][2]f32{ problem.start, problem.center, .{ 0.7, -1.3 }, .{ -2.0, 0.5 } };
+    for (model_kinds) |kind| {
+        const model = Model.init(kind);
+        const points = [_][2]f32{ model.start, model.center, .{ 0.7, -1.3 }, .{ -2.0, 0.5 } };
         for (points) |w| {
-            const analytic = problem.gradient(w);
+            const analytic = model.gradient(w);
             const h = 1e-3;
             for (0..2) |axis| {
                 var plus = w;
                 var minus = w;
                 plus[axis] += h;
                 minus[axis] -= h;
-                const numeric = (problem.loss(plus) - problem.loss(minus)) / (2.0 * h);
+                const numeric = (model.loss(plus) - model.loss(minus)) / (2.0 * h);
                 try testing.expectApproxEqAbs(numeric, analytic[axis], 2e-2 * @max(1.0, @abs(numeric)));
             }
         }
@@ -311,38 +422,41 @@ test "the gradient matches a numerical derivative" {
 }
 
 test "descent reduces the loss and reaches the minimum of the bowl" {
-    var descent = Descent.init(.bowl);
-    const initial = descent.currentLoss();
-    for (0..300) |_| descent.step(descent.problem.default_rate);
+    var descent = Descent.initModel(.bowl);
+    const rate = descent.surface.model.default_rate;
+    const initial = descent.now.loss;
+    for (0..300) |_| descent.step(rate);
     try testing.expect(!descent.diverged);
     try testing.expectEqual(@as(u32, 300), descent.steps);
-    try testing.expect(descent.currentLoss() < initial * 0.05);
+    try testing.expect(descent.now.loss < initial * 0.05);
+    try testing.expectEqual(descent.surface.loss(descent.w), descent.now.loss);
     // The data was generated from y = 1.2 x + 0.4.
     try testing.expectApproxEqAbs(@as(f32, 1.2), descent.w[0], 0.15);
     try testing.expectApproxEqAbs(@as(f32, 0.4), descent.w[1], 0.15);
-    const g = descent.problem.gradient(descent.w);
-    try testing.expect(@abs(g[0]) < 1e-3 and @abs(g[1]) < 1e-3);
+    try testing.expect(@abs(descent.now.gradient[0]) < 1e-3 and @abs(descent.now.gradient[1]) < 1e-3);
+    try testing.expectApproxEqAbs(@as(f32, 0.88), descent.surface.model.predict(descent.w, 0.4), 0.15);
 }
 
-test "every problem converges at its default rate and diverges at a large one" {
-    for (kinds) |kind| {
-        var descent = Descent.init(kind);
-        const initial = descent.currentLoss();
-        for (0..3000) |_| descent.step(descent.problem.default_rate);
-        errdefer std.debug.print("{s}: loss {d} from {d}\n", .{ kind.label(), descent.currentLoss(), initial });
+test "every model converges at its default rate and diverges at a large one" {
+    for (model_kinds) |kind| {
+        var descent = Descent.initModel(kind);
+        const rate = descent.surface.model.default_rate;
+        const initial = descent.now.loss;
+        for (0..3000) |_| descent.step(rate);
+        errdefer std.debug.print("{s}: loss {d} from {d}\n", .{ kind.label(), descent.now.loss, initial });
         try testing.expect(!descent.diverged);
-        try testing.expect(descent.currentLoss() < initial * 0.1);
+        try testing.expect(descent.now.loss < initial * 0.1);
 
-        var wild = Descent.init(kind);
+        var wild = Descent.initModel(kind);
         for (0..3000) |_| wild.step(8.0);
-        try testing.expect(wild.diverged or wild.currentLoss() > descent.currentLoss());
+        try testing.expect(wild.diverged or wild.now.loss > descent.now.loss);
     }
 }
 
-test "the saddle problem has two minima, and the start decides which is found" {
-    var right = Descent.init(.saddle);
+test "the saddle model has two minima, and the start decides which is found" {
+    var right = Descent.initModel(.saddle);
     right.restart(.{ 0.3, 2.5 });
-    var left = Descent.init(.saddle);
+    var left = Descent.initModel(.saddle);
     left.restart(.{ -0.3, -2.5 });
     for (0..3000) |_| {
         right.step(0.1);
@@ -350,37 +464,57 @@ test "the saddle problem has two minima, and the start decides which is found" {
     }
     try testing.expect(right.w[0] > 0.5 and right.w[1] > 0.5);
     try testing.expect(left.w[0] < -0.5 and left.w[1] < -0.5);
-    try testing.expectApproxEqAbs(right.currentLoss(), left.currentLoss(), 1e-3);
+    try testing.expectApproxEqAbs(right.now.loss, left.now.loss, 1e-3);
     // The origin is a stationary point that is not a minimum.
-    const at_origin = right.problem.gradient(.{ 0, 0 });
-    try testing.expectApproxEqAbs(@as(f32, 0), at_origin[0], 1e-6);
-    try testing.expect(right.problem.loss(.{ 0, 0 }) > right.currentLoss());
+    const at_origin = right.surface.evaluate(.{ 0, 0 });
+    try testing.expectApproxEqAbs(@as(f32, 0), at_origin.gradient[0], 1e-6);
+    try testing.expect(at_origin.loss > right.now.loss);
 }
 
 test "heights run from 0 to 1 and follow the loss" {
-    for (kinds) |kind| {
-        var descent = Descent.init(kind);
+    for (model_kinds) |kind| {
+        var descent = Descent.initModel(kind);
+        try testing.expect(descent.ready());
         var low: f32 = 1;
         var high: f32 = 0;
         for (descent.heights) |h| {
             low = @min(low, h);
             high = @max(high, h);
         }
-        try testing.expect(low >= 0 and low < 0.3);
+        try testing.expectApproxEqAbs(@as(f32, 0.0), low, 1e-5);
         try testing.expectApproxEqAbs(@as(f32, 1.0), high, 1e-5);
 
+        // At a grid point the interpolated height is that of the grid.
+        const corner = descent.fromUnit(.{ -1, 1 });
+        try testing.expectApproxEqAbs(descent.heights[0], descent.heightAt(corner), 1e-5);
+        try testing.expectApproxEqAbs(descent.heightOfLoss(descent.surface.loss(corner)), descent.heightAt(corner), 1e-4);
+
         const before = descent.heightAt(descent.w);
-        for (0..200) |_| descent.step(descent.problem.default_rate);
+        for (0..200) |_| descent.step(descent.surface.model.default_rate);
         try testing.expect(descent.heightAt(descent.w) < before);
     }
 }
 
+test "the surface can be sampled a few rows at a time" {
+    const model = Model.init(.ravine);
+    var descent = Descent.init(.{ .model = model }, model.start);
+    try testing.expect(!descent.ready());
+    descent.sampleRows(10);
+    try testing.expectEqual(@as(usize, 10), descent.rows_sampled);
+    try testing.expect(!descent.ready());
+    descent.sampleRows(1000);
+    try testing.expect(descent.ready());
+    const whole = Descent.initModel(.ravine);
+    try testing.expectEqualSlices(f32, &whole.heights, &descent.heights);
+}
+
 test "the path records the route and stays bounded" {
-    var descent = Descent.init(.bowl);
+    var descent = Descent.initModel(.bowl);
+    const start = descent.surface.model.start;
     try testing.expectEqual(@as(usize, 1), descent.path_len);
     for (0..10) |_| descent.step(0.05);
     try testing.expectEqual(@as(usize, 11), descent.path_len);
-    try testing.expectEqual(descent.problem.start, descent.path[0]);
+    try testing.expectEqual(start, descent.path[0]);
     try testing.expectEqual(descent.w, descent.path[descent.path_len - 1]);
 
     for (0..20000) |_| descent.step(0.001);
@@ -390,4 +524,31 @@ test "the path records the route and stays bounded" {
     descent.restart(.{ 0, 0 });
     try testing.expectEqual(@as(usize, 1), descent.path_len);
     try testing.expectEqual(@as(u32, 0), descent.steps);
+}
+
+test "descent on a plane through three trained networks ends near one of them" {
+    const weight_plane = @import("weight_plane.zig");
+    const points_mod = @import("data").points;
+    const nn = @import("nn");
+    const points = points_mod.Points.generate(.circles, 3);
+    const samples = weight_plane.pointSamples(&points);
+    const hidden = [_]nn.LayerSpec{.{ .size = 8, .activation = .tanh }};
+    const recipe: weight_plane.Recipe = .{ .input_shape = .flat(2), .hidden = &hidden, .classes = 2, .epochs = 60, .learning_rate = 0.03 };
+
+    var builder = try weight_plane.Builder.init(testing.allocator, samples, samples, recipe, 11);
+    defer builder.deinit();
+    while (!builder.done()) try builder.advance(5000);
+    var plane = builder.takePlane().?;
+    defer plane.deinit();
+
+    var descent = Descent.init(.{ .plane = &plane }, .{ 0.05 * plane.half_range, 0.03 * plane.half_range });
+    while (!descent.ready()) descent.sampleRows(7);
+    try testing.expect(descent.loss_max > descent.loss_min);
+    try testing.expect(descent.now.accuracy != null);
+
+    const initial = descent.now.loss;
+    for (0..400) |_| descent.step(1.0);
+    try testing.expect(!descent.diverged);
+    try testing.expect(descent.now.loss < initial);
+    try testing.expect(descent.heightAt(descent.w) < 0.5);
 }
