@@ -59,7 +59,7 @@ pub const model: HelpTopic = .{
             .heading = "The settings and the result",
             .paragraphs = &.{
                 "Epochs: the number of passes over the whole training set.",
-                "Learning rate: the size of each step. Too small and training is slow. Too large and the loss stops falling or grows.",
+                "Learning rate: controls the size of each gradient descent step. A higher rate lets the loss converge faster but risks overshooting the minimum.",
                 "Rate schedule: how the learning rate is lowered as training goes on. It has its own help.",
                 "Activation: a function applied to the output of each neuron. Without one, any stack of layers would behave like a single layer. ReLU, which outputs $max(0, x)$, is the usual choice.",
                 "Test accuracy: the share of 10,000 images not used in training that the model classifies correctly. It estimates how well the model does on digits it has not seen.",
