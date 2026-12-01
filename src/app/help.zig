@@ -490,7 +490,7 @@ pub const loss_surface: HelpTopic = .{
         .{
             .heading = "Reading the arrow",
             .paragraphs = &.{
-                "Step length is the full length of the step in weight space. The arrow shows only the part of the step that lies within the slice; the percentage says how large that part is. The rest points in directions the picture cannot show, so the arrow can look as if it does not head straight downhill.",
+                "Gradient size is the length of the gradient at the current weights: of the loss summed over the 400 points, with respect to all the weights. It shrinks as training nears a minimum. Step length is the learning rate times the gradient size: the full length of the step in weight space. The arrow shows only the part of the step that lies within the slice; the percentage says how large that part is. The rest points in directions the picture cannot show, so the arrow can look as if it does not head straight downhill.",
                 "When the step is too short to see, the arrow is drawn longer and the factor is shown below the map.",
                 "A region of low loss is called a minimum or a valley. Gradient descent uses only the local slope, so it moves downhill from wherever it starts and can end in different valleys from different starting weights.",
                 "The Descent tab shows gradient descent in three dimensions: on models with only two weights, where the whole surface can be drawn, and on slices through the surfaces of networks.",
@@ -528,6 +528,7 @@ pub const descent: HelpTopic = .{
                 "The contour map on the left and the surface on the right show the same thing. On the map each line joins weights with equal loss. Drag the surface to turn it.",
                 "Colors run from blue and green for low loss, through yellow and brown, to pale for high loss. The height is the loss on a compressed (logarithmic) scale, so that the floor of a valley is not flattened by the much larger losses at the edges.",
                 "The ball, and the filled square on the map, mark the current weights. The hollow square is where descent started and the white line is the path taken since. The arrow is the next step. On the map it crosses the contour lines at right angles, because that is the direction of steepest descent.",
+                "The box at the top left shows the gradient at the current weights, and it changes with every step. $\\nabla L$ has one number per weight: how fast the loss rises when that weight grows. $|\\nabla L|$ is its size, the steepness of the surface there. The step is the learning rate $η$ times that. On a network surface the two numbers are the slopes along the two directions of the plane.",
                 "The small picture at the top right shows the model itself with the current weights: what the ball's position means. Watch it while the ball moves. As the loss falls, the model fits its data better.",
                 "Step takes one step. Start takes steps continuously (Space does the same). Reset returns to the start. Click or drag on the map to start from somewhere else.",
             },

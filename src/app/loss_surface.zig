@@ -35,6 +35,9 @@ pub const Step = struct {
     v: f32 = 0,
     /// Its full length in weight space.
     length: f32 = 0,
+    /// The size of the gradient it follows: of the loss summed over the
+    /// points, with respect to all the weights.
+    gradient_size: f32 = 0,
     /// The share of that length that lies within the slice, from 0 to 1.
     /// The rest points in directions the slice does not show.
     in_plane: f32 = 0,
@@ -233,12 +236,14 @@ pub const LossSurface = struct {
         const axis_length_squared = dot(self.axis1, self.axis1);
         const u = -learning_rate * dot(self.gradient, self.axis1) / axis_length_squared;
         const v = -learning_rate * dot(self.gradient, self.axis2) / axis_length_squared;
-        const length = learning_rate * @sqrt(dot(self.gradient, self.gradient));
+        const gradient_size = @sqrt(dot(self.gradient, self.gradient));
+        const length = learning_rate * gradient_size;
         const within = @sqrt(axis_length_squared) * @sqrt(u * u + v * v);
         self.pending_step = .{
             .u = u,
             .v = v,
             .length = length,
+            .gradient_size = gradient_size,
             .in_plane = if (length > 0) @min(within / length, 1.0) else 0,
         };
     }

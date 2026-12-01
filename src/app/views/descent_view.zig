@@ -20,6 +20,7 @@ const Surface3d = surface_3d.Surface3d;
 const model_inset = @import("model_inset.zig");
 const schedule_control = @import("schedule_control.zig");
 const schedule_mod = @import("../schedule.zig");
+const rich_text = @import("../rich_text.zig");
 const ModelInset = model_inset.ModelInset;
 const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
@@ -753,6 +754,43 @@ pub const DescentView = struct {
         ui.text(left_x + 150, 654, "next step", .small, theme.text_dim);
     }
 
+    /// Writes `value` with three decimals and a true minus sign, as in the
+    /// equations of the help text.
+    fn signedNumber(buffer: []u8, value: f32) []const u8 {
+        return std.fmt.bufPrint(buffer, "{s}{d:.3}", .{ if (value < 0) "−" else "", @abs(value) }) catch "";
+    }
+
+    /// Shows the gradient at the current weights in the corner of the
+    /// surface: its two components, its size, and the length of the step
+    /// that the learning rate makes of it. It changes with every step.
+    fn drawGradient(self: *DescentView, ui: *Ui) void {
+        const gradient = self.descent.now.gradient;
+        const size = @sqrt(gradient[0] * gradient[0] + gradient[1] * gradient[1]);
+        var first: [48]u8 = undefined;
+        var second: [48]u8 = undefined;
+        var line_buffers: [2][160]u8 = undefined;
+        const lines = [2][]const u8{
+            std.fmt.bufPrint(&line_buffers[0], "\\nabla L = ({s}, {s})", .{
+                signedNumber(&first, gradient[0]),
+                signedNumber(&second, gradient[1]),
+            }) catch "",
+            std.fmt.bufPrint(&line_buffers[1], "|\\nabla L| = {d:.3}      step η |\\nabla L| = {d:.4}", .{
+                size,
+                self.currentRate() * size,
+            }) catch "",
+        };
+
+        const line_height = ui.textHeight(.body) + 4;
+        var width: i32 = 0;
+        for (lines) |line| width = @max(width, rich_text.math(ui, line, .text, 0, 0, null).w);
+        const frame: Rect = .{ .x = view_rect.x + 6, .y = view_rect.y + 6, .w = width + 20, .h = 2 * line_height + 12 };
+        ui.panel(frame, theme.field, theme.border);
+        for (lines, 0..) |line, i| {
+            const baseline = frame.y + 6 + @as(i32, @intCast(i)) * line_height + ui.fontAscent(.body);
+            _ = rich_text.math(ui, line, .text, frame.x + 10, baseline, theme.text);
+        }
+    }
+
     /// What is shown in place of the surface while it is being made.
     fn drawProgress(ui: *Ui, what: []const u8, fraction: f32) void {
         const center_y = view_rect.y + @divTrunc(view_rect.h, 2);
@@ -792,6 +830,7 @@ pub const DescentView = struct {
             .plane => |plane| if (self.scenario == .digits) .{ .digits = plane } else .{ .points = .{ .plane = plane, .points = &self.points } },
         };
         if (!descent.diverged) {
+            self.drawGradient(ui);
             // The caption is in a frame of its own, under the picture.
             const caption_rect: Rect = .{ .x = inset_rect.x, .y = inset_rect.y + inset_rect.h + 1, .w = inset_rect.w, .h = 20 };
             ui.panel(caption_rect.inset(-1), theme.field, theme.border);
