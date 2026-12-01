@@ -14,6 +14,11 @@ Needs 64-bit Windows 10 or 11.
 
 A program for training small neural networks and seeing how they work. It recognises handwritten digits and has seven tabs to explore; click the small `?` next to any heading for an explanation.
 
+## New in v1.0.2
+
+- The **Descent** tab can now show loss surfaces of real networks: the Spiral, Circles and XOR classifiers and an MNIST digit network. Each is trained on the spot, so every surface is different.
+- A small picture next to the surface shows what the model does with the current weights.
+
 ## New in v1.0.1
 
 - A **Descent** tab: gradient descent on a loss surface drawn in three dimensions, with a contour map beside it.

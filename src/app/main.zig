@@ -76,6 +76,7 @@ const App = struct {
     /// In a self-test the program runs by itself for a moment and exits.
     self_test: bool = false,
     self_test_passed: bool = false,
+    self_test_failure: []const u8 = "it did not finish in time",
 
     fn handleEvent(self: *App, event: *const c.SDL_Event) void {
         // An open help popup takes all input except closing the window.
@@ -124,13 +125,22 @@ const App = struct {
         ui.line(0, tab_bar_height - 1, window_width, tab_bar_height - 1, theme.border);
     }
 
-    /// What the self-test does on each frame: show every tab in turn, then
-    /// stop once the saved model has loaded.
+    /// What the self-test does on each frame: show every tab in turn and
+    /// run descent on a network's loss surface, then stop once the saved
+    /// model has loaded and that surface has been made.
     fn selfTestFrame(self: *App, frame: u32) void {
         self.tab = tabs[(frame / self_test_frames_per_tab) % tabs.len];
-        const busy = self.session.isBusy() or self.autoencoder.isBusy();
+        if (frame == 0) self.descent.startSelfTest();
+        if (!self.descent.running) self.descent.toggleRunning(self.ui);
+        const busy = self.session.isBusy() or self.autoencoder.isBusy() or self.descent.selfTestPending();
         if (frame >= self_test_min_frames and !busy) {
-            self.self_test_passed = self.session.net != null;
+            if (self.session.net == null) {
+                self.self_test_failure = "the saved model did not load";
+            } else if (!self.descent.selfTestPassed()) {
+                self.self_test_failure = "gradient descent did not run on a network's loss surface";
+            } else {
+                self.self_test_passed = true;
+            }
             self.quit = true;
         } else if (frame >= self_test_max_frames) {
             self.quit = true;
@@ -366,7 +376,7 @@ fn start(init: std.process.Init, self_test: bool) !void {
     };
     defer classifier_2d.deinit();
 
-    var descent = DescentView.init(allocator, renderer) catch |err| switch (err) {
+    var descent = DescentView.init(allocator, renderer, dataset, seed_prng.random().int(u64)) catch |err| switch (err) {
         error.SdlFailed => return sdlFailure("Could not create a texture"),
         else => |e| return e,
     };
@@ -393,7 +403,7 @@ fn start(init: std.process.Init, self_test: bool) !void {
     app.run();
 
     if (self_test and !app.self_test_passed) {
-        explain("Self-test failed: the saved model did not load.", .{});
+        explain("Self-test failed: {s}.", .{app.self_test_failure});
         return error.SelfTestFailed;
     }
 }

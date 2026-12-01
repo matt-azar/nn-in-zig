@@ -354,6 +354,17 @@ pub const Ui = struct {
         return factor;
     }
 
+    /// Marks a place with a dot and its name beside it, readable on any
+    /// background.
+    pub fn landmark(self: *Ui, x: i32, y: i32, name: []const u8) void {
+        self.fillRect(.{ .x = x - 4, .y = y - 4, .w = 9, .h = 9 }, theme.background);
+        self.fillRect(.{ .x = x - 2, .y = y - 2, .w = 5, .h = 5 }, theme.text);
+        const width = self.textWidth(name, .small);
+        const height = self.textHeight(.small);
+        self.fillRect(.{ .x = x + 7, .y = y - @divTrunc(height, 2) - 1, .w = width + 6, .h = height + 2 }, theme.background);
+        self.text(x + 10, y - @divTrunc(height, 2), name, .small, theme.text);
+    }
+
     /// A filled rectangle with a one pixel border.
     pub fn panel(self: *Ui, rect: Rect, fill: Color, border: Color) void {
         self.fillRect(rect, fill);

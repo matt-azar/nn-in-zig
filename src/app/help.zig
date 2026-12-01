@@ -429,7 +429,7 @@ pub const loss_surface: HelpTopic = .{
                 "Step length is the full length of the step in weight space. The arrow shows only the part of the step that lies within the slice; the percentage says how large that part is. The rest points in directions the picture cannot show, so the arrow can look as if it does not head straight downhill.",
                 "When the step is too short to see, the arrow is drawn longer and the factor is shown below the map.",
                 "A region of low loss is called a minimum or a valley. Gradient descent uses only the local slope, so it moves downhill from wherever it starts and can end in different valleys from different starting weights.",
-                "The Descent tab shows gradient descent on models with only two weights, where the whole surface can be drawn and not just a slice.",
+                "The Descent tab shows gradient descent in three dimensions: on models with only two weights, where the whole surface can be drawn, and on slices through the surfaces of networks.",
             },
             .links = &.{
                 .{ .label = "Li et al.: Visualizing the Loss Landscape of Neural Nets", .url = "https://arxiv.org/abs/1712.09913" },
@@ -447,11 +447,11 @@ pub const descent: HelpTopic = .{
             .heading = "The method",
             .paragraphs = &.{
                 "Training a model means finding weights that make its loss small. The loss is a number that measures how far the model's predictions are from the data. It depends on the weights, so it can be written as a function L(w).",
-                "The models on this tab have exactly two weights, w1 and w2. That makes L(w1, w2) a surface: each point on the ground is one pair of weights, and the height above it is the loss with those weights. Training looks for the lowest point.",
+                "If there are two weights, L(w1, w2) is a surface: each point on the ground is one pair of weights, and the height above it is the loss with those weights. Training looks for the lowest point.",
                 "Gradient descent finds it step by step. The gradient ∇L(w) is the direction in which the loss rises fastest at the current weights. Each step moves the weights a short way in the opposite direction:",
                 "w ← w − η · ∇L(w)",
                 "η (eta) is the learning rate. The step is long where the surface is steep and short where it is flat, and it is zero where the surface is level, such as at the bottom of a valley.",
-                "Networks are trained the same way, with thousands or millions of weights in place of two. The surface then cannot be drawn, but the rule for a step is unchanged.",
+                "Networks are trained the same way, with thousands or millions of weights in place of two. The first row of buttons selects models that really have two weights. The second row selects networks, shown on a slice of their loss surface.",
             },
             .links = &.{
                 .{ .label = "3Blue1Brown: Gradient descent, how neural networks learn", .url = "https://www.3blue1brown.com/lessons/gradient-descent/" },
@@ -459,24 +459,49 @@ pub const descent: HelpTopic = .{
             },
         },
         .{
-            .heading = "Reading the two views",
+            .heading = "Reading the views",
             .paragraphs = &.{
-                "Both views show the same surface. On the left it is seen from above as a contour map: w1 runs to the right and w2 upwards, and each line joins weights with equal loss. On the right it is drawn in three dimensions. Drag it to turn it.",
+                "The contour map on the left and the surface on the right show the same thing. On the map each line joins weights with equal loss. Drag the surface to turn it.",
                 "Colors run from blue and green for low loss, through yellow and brown, to pale for high loss. The height is the loss on a compressed (logarithmic) scale, so that the floor of a valley is not flattened by the much larger losses at the edges.",
                 "The ball, and the filled square on the map, mark the current weights. The hollow square is where descent started and the white line is the path taken since. The arrow is the next step. On the map it crosses the contour lines at right angles, because that is the direction of steepest descent.",
+                "The small picture at the top right shows the model itself with the current weights: what the ball's position means. Watch it while the ball moves. As the loss falls, the model fits its data better.",
                 "Step takes one step. Start takes steps continuously (Space does the same). Reset returns to the start. Click or drag on the map to start from somewhere else.",
             },
         },
         .{
-            .heading = "The three surfaces",
+            .heading = "Models with two weights",
             .paragraphs = &.{
-                "Bowl. A straight line y = w1 · x + w2 is fitted to points whose x values are spread around zero. w1 is the slope of the line and w2 its height. The loss is the mean squared error. Its surface is a bowl with one minimum, and descent goes almost straight to it.",
-                "Ravine. The same line is fitted to points whose x values lie between 0.5 and 2.5. Now a steeper line can be made to fit almost as well by lowering it, so there is a long, narrow valley of weights that fit nearly equally well. The walls are steep and the floor is nearly flat. Descent jumps from wall to wall and moves along the floor slowly. Centering the inputs around zero turns the ravine back into the bowl, which is one reason inputs are normalized before training.",
-                "Saddle. The model is y = w2 · tanh(w1 · x): a network with one hidden neuron. Its surface has two minima that are equally good, because reversing the sign of both weights gives the same predictions. Between them, at the origin, is a saddle point: level ground that is not a minimum. Which minimum descent reaches depends on where it starts, and a start close to the saddle moves away slowly because the gradient there is almost zero.",
+                "These three are small enough that the whole loss surface is shown, with nothing left out. The small picture shows the 24 data points and the model's prediction as a line. The loss is the mean squared error: the average squared distance, measured vertically, from the points to the line.",
+                "Bowl. Linear regression: a straight line y = w1 · x + w2 is fitted to points whose x values are spread around zero. w1 is the slope of the line and w2 its height. The surface is a bowl with one minimum, and descent goes almost straight to it.",
+                "Ravine. The same line is fitted to points whose x values lie between 0.5 and 2.5. Now a steeper line can be made to fit almost as well by lowering it, so there is a long, narrow valley of weights that fit nearly equally well. Descent jumps from wall to wall and moves along the floor slowly. Centering the inputs around zero turns the ravine back into the bowl, which is one reason inputs are normalized before training.",
+                "Saddle. The model is y = w2 · tanh(w1 · x): a network with one hidden neuron. Its surface has two minima that are equally good, because reversing the sign of both weights gives the same predictions. Between them, at the origin, is a saddle point: level ground that is not a minimum. Which minimum descent reaches depends on where it starts.",
             },
             .links = &.{
+                .{ .label = "Wikipedia: Linear regression", .url = "https://en.wikipedia.org/wiki/Linear_regression" },
                 .{ .label = "Wikipedia: Saddle point", .url = "https://en.wikipedia.org/wiki/Saddle_point" },
-                .{ .label = "Wikipedia: Feature scaling", .url = "https://en.wikipedia.org/wiki/Feature_scaling" },
+            },
+        },
+        .{
+            .heading = "Network surfaces",
+            .paragraphs = &.{
+                "Spiral, Circles and XOR are the classifiers of the 2D Classifier tab: a network with 354 weights that learns to separate two classes of points. Digits is a network with 12,730 weights that reads the handwritten digits of the MNIST dataset.",
+                "A surface over that many weights cannot be drawn, so a slice of it is shown. The program trains the network three times, from different random starting weights. That gives three sets of trained weights, marked A, B and C. Three points define a plane, and the surface is the loss on that plane.",
+                "Every place on the surface is one complete set of weights for the network, and its height is the loss of the network with those weights on its training data. Nothing is drawn from a formula. The networks are trained when you select the surface, and New surface trains three new ones, so the surface is different every time.",
+                "A, B and C lie at the bottom of basins, because training ended there. The ground between them is high, although all three networks are about equally good. A network with its hidden neurons in a different order computes the same thing, so separately trained networks end up far apart in weight space, and weights halfway between two of them are a mixture that suits neither.",
+            },
+            .links = &.{
+                .{ .label = "Li et al.: Visualizing the Loss Landscape of Neural Nets", .url = "https://arxiv.org/abs/1712.09913" },
+                .{ .label = "Garipov et al.: Loss Surfaces, Mode Connectivity, and Fast Ensembling of DNNs", .url = "https://arxiv.org/abs/1802.10026" },
+            },
+        },
+        .{
+            .heading = "Descent on a network surface",
+            .paragraphs = &.{
+                "The ball does gradient descent within the plane. At every step the gradient with respect to all the weights is computed by backpropagation, exactly as in training. The part of it that lies along the plane is used, and the rest is discarded. So the path lies on the surface shown, and it leads to lower loss by the steepest route the plane offers.",
+                "The small picture shows the network at the ball: the region it assigns to each class of points, or its answers for nine digits (green if right, red if wrong). Accuracy is the share of the training data it classifies correctly. At the start, between the trained networks, it is usually poor.",
+                "This is not how the networks were trained. Real training is not confined to a plane: it moves in all weight directions at once. With so many directions there is nearly always one that leads down, so real training is rarely held up the way the ball can be by a ridge or a flat stretch here.",
+                "For the same reason, a ridge between two networks on this plane does not show that they are separated. There is often a path of low loss between them that leaves the plane.",
+                "For Digits, the networks are trained on 10,000 images, and the loss shown is measured on 400 of them.",
             },
         },
         .{
@@ -487,7 +512,7 @@ pub const descent: HelpTopic = .{
                 "Larger, and a step can cross the bottom of the valley and land on the opposite slope. Descent then zigzags. Try 0.9 on the bowl.",
                 "Too large, and each step lands higher than the last. The loss grows without limit: descent has diverged. Try 1.1 on the bowl.",
                 "The limit is set by the steepest direction of the surface. In the ravine the steep walls force a small learning rate, which is then far too small for the flat floor. This is the main weakness of plain gradient descent. Methods such as momentum and Adam were developed to deal with it.",
-                "The learning rate can be changed while descent runs.",
+                "The network surfaces slope much more gently than the two-weight ones, so they take larger learning rates. The learning rate can be changed while descent runs.",
             },
             .links = &.{
                 .{ .label = "Distill: Why Momentum Really Works", .url = "https://distill.pub/2017/momentum/" },
