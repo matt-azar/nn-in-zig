@@ -126,8 +126,8 @@ const App = struct {
     }
 
     /// What the self-test does on each frame: show every tab in turn and
-    /// run descent on a network's loss surface, then stop once the saved
-    /// model has loaded and that surface has been made.
+    /// replay the training of a network on its loss surface, then stop once
+    /// the saved model has loaded and that surface has been made.
     fn selfTestFrame(self: *App, frame: u32) void {
         self.tab = tabs[(frame / self_test_frames_per_tab) % tabs.len];
         if (frame == 0) self.descent.startSelfTest();
@@ -137,7 +137,7 @@ const App = struct {
             if (self.session.net == null) {
                 self.self_test_failure = "the saved model did not load";
             } else if (!self.descent.selfTestPassed()) {
-                self.self_test_failure = "gradient descent did not run on a network's loss surface";
+                self.self_test_failure = "the training of a network was not replayed on its loss surface";
             } else {
                 self.self_test_passed = true;
             }

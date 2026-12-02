@@ -10,7 +10,7 @@ The program implements a small neural network framework: networks built from ful
 -   **Ideal Digits**: see what each digit looks like to the model.
 -   **Autoencoder**: train a network to compress each digit to two numbers and rebuild it, then explore the map of digits it produces.
 -   **2D Classifier**: watch a tiny network learn to separate two classes of points in the plane.
--   **Descent**: watch gradient descent on a loss surface drawn in three dimensions, for simple models and for slices through real networks.
+-   **Descent**: watch gradient descent on a loss surface drawn in three dimensions, for simple models, and the training of real networks replayed on a slice of theirs.
 
 The program runs on Linux and Windows. I don't know if it will work without modifications on macOS.
 
@@ -147,7 +147,7 @@ Things to try: XOR with no hidden layers (a straight line cannot separate it), o
 
 ### Descent
 
-What "descending the loss surface" means, shown on the left as a contour map seen from above and on the right in three dimensions (drag to rotate). The ball is at the current weights, the white line is the path so far and the arrow is the next step. A small picture at the top right shows the model itself with those weights, so you can see what a place on the surface stands for.
+What "descending the loss surface" means, shown on the left as a contour map seen from above and on the right in three dimensions (drag to rotate). The ball is at the current weights, the white line is the path so far and the arrow is the next step. A small picture at the top right shows the model itself with those weights, so you can see what the ball stands for.
 
 The first row of buttons selects models with only two weights, whose whole loss surface can be drawn:
 
@@ -155,15 +155,21 @@ The first row of buttons selects models with only two weights, whose whole loss 
 -   **Ravine**: the same fit to points that are not centered around zero, which gives a long narrow valley.
 -   **Saddle**: a network with one hidden neuron: two equally good minima with a saddle point between them.
 
-The second row selects real networks: the **Spiral**, **Circles** and **XOR** classifiers of the 2D Classifier tab (354 weights), and a **Digits** network that reads MNIST digits (12,730 weights). A surface over that many weights cannot be drawn, so the program trains the network three times from different random starting weights and shows the loss on the plane that passes through the three results (marked A, B and C). Every place on that surface is a complete set of weights, and its height is the real loss of the network with those weights. **New surface** trains three new networks, so no two surfaces are the same.
+On these, gradient descent runs as you watch:
 
 -   **Step** takes one step of gradient descent: the weights move against the gradient, by the learning rate times its size. **Start** (or `Space`) takes steps continuously and **Reset** goes back to the start.
 -   The box at the top left of the surface shows the gradient at the current weights and updates with every step: its two components, its size, and the length of the step the learning rate makes of it.
 -   **Rate schedule** changes the learning rate from step to step, with the same five choices as on the 2D Classifier tab and the numbers counted per step. **On plateau** is worth trying on the bowl with a learning rate of `1.1`: with a constant rate descent diverges, and with this schedule the rate is halved until it settles.
 -   Click or drag on the map to start from somewhere else.
--   On a network surface the ball does gradient descent within the plane, using the part of the real gradient (from backpropagation) that lies along it. Real training is not confined to a plane, so this shows the shape of the loss, not the route training took.
 
-Things to try: a learning rate of `0.9` on the bowl (the steps overshoot and zigzag) and `1.1` (they diverge); the ravine one step at a time; on a network surface, starts on different sides of the middle, which roll into different basins, while the small picture shows the classifier forming.
+The second row selects real networks: the **Spiral**, **Circles** and **XOR** classifiers of the 2D Classifier tab (354 weights), and a **Digits** network that reads MNIST digits (12,730 weights). A surface over that many weights cannot be drawn, so a slice of it is shown, and what moves across it is real training:
+
+-   The program trains the network once, by the same stochastic gradient descent as on the other tabs, and records its weights along the way. The slice is the plane through the weights training started from and the weights it ended with (marked **end**), turned to hold as much of the route between them as a plane can. Every place on that surface is a complete set of weights, and its height is the real loss of the network with those weights.
+-   **Start** replays the training, and **Step** goes one step of it: an epoch for the classifiers, 100 images for Digits. The small picture shows the network as it was at that moment, and **Loss** and **Accuracy** are its own.
+-   The route does not lie in the plane: training moves in every weight direction at once. What is drawn is its shadow, the nearest place on the plane at each moment, and only the two ends are exactly on it. **On plane** is the loss at the ball's place on the surface, to compare with the loss the network really had, and the note beside the heading says how much of the route the plane holds.
+-   **Learning rate** and **Rate schedule** are those of the training. Change them and press **New run**, which trains a new network from new random weights, so no two surfaces are the same.
+
+Things to try: a learning rate of `0.9` on the bowl (the steps overshoot and zigzag) and `1.1` (they diverge); the ravine one step at a time; on a network, the replay one step at a time while the small picture shows the classifier forming, and a new run with a learning rate ten times larger.
 
 ## Project layout
 
@@ -183,8 +189,8 @@ The source is split into a library and an application. The library parts have no
     -   `autoencoder.zig`: building autoencoders and running their two halves.
     -   `classifier_2d.zig`: training on the point sets of the 2D Classifier tab.
     -   `loss_surface.zig`: the loss surface of a 2D classifier network.
-    -   `descent.zig`: gradient descent on a loss surface, and the two-weight models of the Descent tab.
-    -   `weight_plane.zig`: the plane through three trained networks that the Descent tab shows for a network.
+    -   `descent.zig`: a path on a loss surface, and the two-weight models that the Descent tab runs gradient descent on.
+    -   `weight_plane.zig`: the recorded training of a network and the plane through it that the Descent tab shows.
     -   `relief.zig`, `color.zig`: drawing a height field as a contour map.
     -   `drawing.zig`: the digit being drawn, shared by the tabs that show it.
     -   `canvas.zig`, `preprocess.zig`: the drawing canvas and the centering of drawn digits.

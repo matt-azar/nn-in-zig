@@ -1,6 +1,6 @@
-//! Draws a loss surface in three dimensions, with the path of gradient
-//! descent lying on it: a height field seen from an angle the user chooses,
-//! with the contour map laid over it.
+//! Draws a loss surface in three dimensions, with a path lying on it (of
+//! gradient descent, or of the training of a network): a height field seen
+//! from an angle the user chooses, with the contour map laid over it.
 const std = @import("std");
 const c = @import("sdl");
 const descent_mod = @import("../descent.zig");
@@ -101,7 +101,7 @@ pub const Landmark = struct { w: [2]f32, label: []const u8 };
 
 /// What is shown on the surface.
 pub const Scene = struct {
-    /// The run of descent; its surface must be `ready`.
+    /// The surface and the path on it; the surface must be `ready`.
     descent: *const Descent,
     /// Where the next step leads, or null to show no arrow.
     next: ?[2]f32,
@@ -409,7 +409,7 @@ pub const Surface3d = struct {
         // Names are always in view, whatever is in front of their place.
         for (scene.landmarks) |landmark| {
             const place = pointOf(surfacePoint(camera, descent, landmark.w));
-            ui.landmark(place[0], place[1] - 4, landmark.label);
+            ui.landmark(place[0], place[1] - 4, landmark.label, .right);
         }
 
         // The coordinate each side of the block runs along.
