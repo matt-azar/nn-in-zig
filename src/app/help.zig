@@ -143,7 +143,7 @@ pub const hidden_layers: HelpTopic = .{
                 "c8 is a convolution layer with 8 filters. A filter is a small grid of weights, 3 x 3 unless stated, that is slid across the image. Its output is a new image, called a feature map, that is bright wherever the filter's pattern occurs. c8k5 uses 5 x 5 filters.",
                 "p is 2 x 2 max pooling. It keeps the largest value in each 2 x 2 block, which halves the width and height.",
                 "Convolution and pooling layers must come before dense layers.",
-                "Examples: \"32, 64\" is two dense layers. \"c8, p, c16, p, 64\" is a small convolutional network. It is more accurate on images and takes about 30 times longer to train.",
+                "Examples: \"32, 64\" is two dense layers. \"c4k5, p, 64\", the setting the program starts with, is a small convolutional network: 4 filters of 5 x 5, pooling, then 64 neurons. Convolution is more accurate on images and takes longer to train. \"c8, p, c16, p, 64\" has two convolution layers and is a little more accurate again.",
             },
             .links = &.{
                 .{ .label = "Stanford CS231n: Convolutional neural networks", .url = "https://cs231n.github.io/convolutional-networks/" },

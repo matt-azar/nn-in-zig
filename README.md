@@ -75,19 +75,20 @@ To add or change the explanations, edit `src/app/help.zig`. The comment at the t
 
 **Model** (left)
 
+-   The settings the tab starts with (`c4k5, p, 64`, ReLU, 3 epochs, a learning rate of `0.02` and the Cosine schedule) give about 98.6% on the test images after a few seconds of training: 7.5 seconds on the 2.1 GHz machine they were chosen on.
 -   **Hidden layers** is a list of layers, in order. Leave it empty for no hidden layers.
     -   A number is a fully connected layer of that many neurons: `32, 64` is two such layers.
     -   `c8` is a convolution layer with 8 filters and a 3 x 3 kernel; `c8k5` uses a 5 x 5 kernel.
     -   `p` is 2 x 2 max pooling.
-    -   Convolution and pooling layers must come before the fully connected ones. A good small convolutional network is `c8, p, c16, p, 64`: it reaches about 98% after three epochs, where `32, 64` reaches about 97% after ten, but each epoch takes roughly thirty times as long.
+    -   Convolution and pooling layers must come before the fully connected ones. A second convolution layer buys a little more accuracy for a longer wait: `c8, p, c16, p, 64` reaches about 99% after three epochs, which take about five times as long as the starting settings. Without convolution, `256` reaches about 98.2% in half the time.
 -   **Activation** cycles through ReLU, Leaky ReLU, Sigmoid and Tanh, and applies to every fully connected and convolution layer.
 -   Set the number of epochs (1 to 100) and the learning rate, then click **Train new model**. Click a field or press `Tab` to edit it.
 -   **Rate schedule** chooses how the learning rate changes during training. The button steps through the schedules; the field beside it holds the number a schedule takes.
     -   **Constant**: the rate never changes.
-    -   **Exponential** (the default here): the rate is multiplied by the factor γ after every epoch. γ is `0.9` unless you change it.
+    -   **Exponential**: the rate is multiplied by the factor γ after every epoch. γ is `0.9` unless you change it.
     -   **Inverse time**: after `e` epochs the rate is the starting rate divided by `1 + k·e`.
-    -   **Cosine**: the rate follows half a cosine wave from the starting rate down to zero at the end of the run.
-    -   **On plateau**: the rate is multiplied by γ (`0.5` unless you change it) whenever the training loss stops falling. In one eight-epoch run of the default network this reached 96.9% where a constant rate reached 96.5%.
+    -   **Cosine** (the default here): the rate follows half a cosine wave from the starting rate down to zero at the end of the run. It did better than Exponential on runs of a few epochs.
+    -   **On plateau**: the rate is multiplied by γ (`0.5` unless you change it) whenever the training loss stops falling. In one eight-epoch run of the network `32, 64` with a rate of `0.0016` this reached 96.9% where a constant rate reached 96.5%.
     -   The loss chart shows the rate in use, so the schedule can be watched at work.
 -   Training runs in the background. A progress bar and a live loss curve show how it is going, and **Cancel** stops it and keeps the previous model.
 -   When training finishes, the accuracy on the 10,000 test images is shown and the model is saved to `mnist.model` in the project root, overwriting the previous one. (Model files are not tracked by git.)

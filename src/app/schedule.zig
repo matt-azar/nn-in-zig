@@ -21,8 +21,7 @@ pub const Schedule = union(enum) {
 
     pub const Kind = std.meta.Tag(Schedule);
 
-    /// What training on the MNIST images did before the schedule could be
-    /// chosen.
+    /// What training on the MNIST images does when no schedule is given.
     pub const default: Schedule = .{ .exponential = 0.9 };
 
     pub const max_inverse_time_k = 100.0;
