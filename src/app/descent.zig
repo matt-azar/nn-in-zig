@@ -1,10 +1,11 @@
-//! Gradient descent on a loss that depends on two numbers, so that it can be
-//! drawn as a surface with the path of descent lying exactly on it.
+//! A loss that depends on two numbers, drawn as a surface with a path across
+//! it.
 //!
 //! The surface is either the whole loss surface of a model with exactly two
-//! weights, or a plane through the weight space of a real network (see
-//! weight_plane.zig), where the two numbers say where on the plane the
-//! weights are.
+//! weights, on which gradient descent is run step by step, or a plane through
+//! the weight space of a real network (see weight_plane.zig). There the two
+//! numbers say where on the plane the weights are, and the path is the
+//! recorded training of the network, replayed one recording per step.
 const std = @import("std");
 const WeightPlane = @import("weight_plane.zig").WeightPlane;
 
@@ -150,19 +151,13 @@ pub const Model = struct {
     }
 };
 
-/// What gradient descent runs on: a loss that depends on two numbers.
+/// What is drawn: a loss that depends on two numbers.
 pub const Surface = union(enum) {
     /// The loss of a model with two weights.
     model: Model,
-    /// The loss of a network whose weights are a point of a plane.
+    /// The loss of a network whose weights are a point of a plane, with the
+    /// recorded training of that network.
     plane: *WeightPlane,
-
-    pub const Evaluation = struct {
-        loss: f32,
-        gradient: [2]f32,
-        /// For a network: the share of its data it classifies correctly.
-        accuracy: ?f32 = null,
-    };
 
     pub fn loss(self: Surface, w: [2]f32) f32 {
         return switch (self) {
@@ -171,21 +166,19 @@ pub const Surface = union(enum) {
         };
     }
 
-    pub fn evaluate(self: Surface, w: [2]f32) Evaluation {
-        switch (self) {
-            .model => |*model| return .{ .loss = model.loss(w), .gradient = model.gradient(w) },
-            .plane => |plane| {
-                const result = plane.evaluate(w);
-                return .{ .loss = result.loss, .gradient = result.gradient, .accuracy = result.accuracy };
-            },
-        }
-    }
-
     /// The middle of the region shown, and half its extent, per coordinate.
     pub fn center(self: Surface) [2]f32 {
         return switch (self) {
             .model => |model| model.center,
-            .plane => .{ 0, 0 },
+            .plane => |plane| plane.center,
+        };
+    }
+
+    /// Where the path starts: on a model, unless another place is chosen.
+    pub fn start(self: Surface) [2]f32 {
+        return switch (self) {
+            .model => |model| model.start,
+            .plane => |plane| plane.places[0],
         };
     }
 
@@ -201,13 +194,33 @@ pub const Surface = union(enum) {
 pub const grid = 41;
 const max_path = 2048;
 
-/// A run of gradient descent on a surface.
+/// How the model or network is doing at one place of the path.
+pub const Evaluation = struct {
+    loss: f32,
+    /// The size of the gradient of the loss: with respect to the two weights
+    /// of a model, or all the weights of a network.
+    gradient_size: f32,
+    /// For a model: the gradient itself.
+    gradient: [2]f32 = .{ 0, 0 },
+    /// For a network: the share of its data it classifies correctly.
+    accuracy: ?f32 = null,
+    /// For a network: the loss at the point of the plane nearest to its
+    /// weights, which is the height of the surface under it. `loss` is that
+    /// of the weights it really had.
+    plane_loss: ?f32 = null,
+};
+
+/// A path across a surface: gradient descent on a model, or the recorded
+/// training of a network.
 pub const Descent = struct {
     surface: Surface,
-    /// The current weights (for a network: the place on the plane).
+    /// Where the path starts.
+    start: [2]f32,
+    /// The current weights. For a network: the point of the plane nearest
+    /// to the weights of the recording `steps`.
     w: [2]f32,
-    /// The loss and its gradient at `w`.
-    now: Surface.Evaluation,
+    /// How the model or network is doing there.
+    now: Evaluation,
     steps: u32,
     /// The weights went outside any reasonable range: the learning rate is
     /// too large for this surface.
@@ -233,11 +246,13 @@ pub const Descent = struct {
     /// Added to losses before taking their logarithm for the height.
     loss_floor: f32,
 
-    /// Descent on `surface` from `start`. The surface itself still has to be
-    /// sampled, with `sampleRows`, before its heights can be used.
-    pub fn init(surface: Surface, start: [2]f32) Descent {
+    /// A path on `surface` from where it starts by default. The surface
+    /// itself still has to be sampled, with `sampleRows`, before its heights
+    /// can be used.
+    pub fn init(surface: Surface) Descent {
         var descent: Descent = .{
             .surface = surface,
+            .start = surface.start(),
             .w = undefined,
             .now = undefined,
             .steps = 0,
@@ -252,14 +267,14 @@ pub const Descent = struct {
             .loss_max = 0,
             .loss_floor = 1,
         };
-        descent.restart(start);
+        descent.restart();
         return descent;
     }
 
     /// Descent on a two-weight model from its default start, fully sampled.
     pub fn initModel(kind: ModelKind) Descent {
         const model = Model.init(kind);
-        var descent = init(.{ .model = model }, model.start);
+        var descent = init(.{ .model = model });
         descent.sampleRows(grid);
         return descent;
     }
@@ -342,38 +357,85 @@ pub const Descent = struct {
         return .{ center[0] + unit[0] * half_range[0], center[1] + unit[1] * half_range[1] };
     }
 
-    /// Starts over from the weights `start`.
-    pub fn restart(self: *Descent, start: [2]f32) void {
-        self.w = start;
-        self.now = self.surface.evaluate(start);
+    /// How the model or network is doing at the current place.
+    fn evaluate(self: *const Descent) Evaluation {
+        switch (self.surface) {
+            .model => |*model| {
+                const gradient = model.gradient(self.w);
+                return .{
+                    .loss = model.loss(self.w),
+                    .gradient_size = @sqrt(gradient[0] * gradient[0] + gradient[1] * gradient[1]),
+                    .gradient = gradient,
+                };
+            },
+            .plane => |plane| {
+                const result = plane.evaluateRecording(self.steps);
+                return .{
+                    .loss = result.loss,
+                    .gradient_size = result.gradient_size,
+                    .accuracy = result.accuracy,
+                    .plane_loss = plane.loss(self.w),
+                };
+            },
+        }
+    }
+
+    /// Starts over from `start`.
+    pub fn restart(self: *Descent) void {
+        self.w = self.start;
         self.steps = 0;
         self.diverged = false;
-        self.path[0] = start;
+        self.path[0] = self.start;
         self.path_len = 1;
         self.path_stride = 1;
+        self.now = self.evaluate();
     }
 
-    /// Where one step with this learning rate would take the weights:
-    /// w - rate * gradient.
-    pub fn nextWeights(self: *const Descent, learning_rate: f32) [2]f32 {
-        const g = self.now.gradient;
-        return .{ self.w[0] - learning_rate * g[0], self.w[1] - learning_rate * g[1] };
+    /// Starts descent on a model over from the weights `start`. (The
+    /// training of a network was recorded, and starts where it started.)
+    pub fn restartFrom(self: *Descent, start: [2]f32) void {
+        std.debug.assert(self.surface == .model);
+        self.start = start;
+        self.restart();
     }
 
-    /// Takes one step of gradient descent.
+    /// Whether the path has come to its end, which only a recorded training
+    /// has.
+    pub fn finished(self: *const Descent) bool {
+        return switch (self.surface) {
+            .model => false,
+            .plane => |plane| self.steps + 1 >= plane.run.count,
+        };
+    }
+
+    /// Where the next step leads, or null if there is none. On a model it is
+    /// a step of gradient descent with this learning rate, to
+    /// w - rate * gradient. For a network it is the next recording of its
+    /// training, which had its own learning rate.
+    pub fn next(self: *const Descent, learning_rate: f32) ?[2]f32 {
+        if (self.diverged or self.finished()) return null;
+        switch (self.surface) {
+            .model => {
+                const g = self.now.gradient;
+                return .{ self.w[0] - learning_rate * g[0], self.w[1] - learning_rate * g[1] };
+            },
+            .plane => |plane| return plane.places[self.steps + 1],
+        }
+    }
+
+    /// Takes one step: see `next`.
     pub fn step(self: *Descent, learning_rate: f32) void {
-        if (self.diverged) return;
-        const next = self.nextWeights(learning_rate);
+        const next_weights = self.next(learning_rate) orelse return;
         self.steps += 1;
 
-        const unit = self.toUnit(next);
+        const unit = self.toUnit(next_weights);
         const far = 50.0;
         if (!std.math.isFinite(unit[0]) or !std.math.isFinite(unit[1]) or @abs(unit[0]) > far or @abs(unit[1]) > far) {
             self.diverged = true;
             return;
         }
-        self.w = next;
-        self.now = self.surface.evaluate(next);
+        self.w = next_weights;
+        self.now = self.evaluate();
         if (!std.math.isFinite(self.now.loss)) {
             self.diverged = true;
             return;
@@ -434,6 +496,8 @@ test "descent reduces the loss and reaches the minimum of the bowl" {
     try testing.expectApproxEqAbs(@as(f32, 1.2), descent.w[0], 0.15);
     try testing.expectApproxEqAbs(@as(f32, 0.4), descent.w[1], 0.15);
     try testing.expect(@abs(descent.now.gradient[0]) < 1e-3 and @abs(descent.now.gradient[1]) < 1e-3);
+    try testing.expect(descent.now.gradient_size < 2e-3);
+    try testing.expect(!descent.finished());
     try testing.expectApproxEqAbs(@as(f32, 0.88), descent.surface.model.predict(descent.w, 0.4), 0.15);
 }
 
@@ -455,9 +519,9 @@ test "every model converges at its default rate and diverges at a large one" {
 
 test "the saddle model has two minima, and the start decides which is found" {
     var right = Descent.initModel(.saddle);
-    right.restart(.{ 0.3, 2.5 });
+    right.restartFrom(.{ 0.3, 2.5 });
     var left = Descent.initModel(.saddle);
-    left.restart(.{ -0.3, -2.5 });
+    left.restartFrom(.{ -0.3, -2.5 });
     for (0..3000) |_| {
         right.step(0.1);
         left.step(0.1);
@@ -466,9 +530,9 @@ test "the saddle model has two minima, and the start decides which is found" {
     try testing.expect(left.w[0] < -0.5 and left.w[1] < -0.5);
     try testing.expectApproxEqAbs(right.now.loss, left.now.loss, 1e-3);
     // The origin is a stationary point that is not a minimum.
-    const at_origin = right.surface.evaluate(.{ 0, 0 });
-    try testing.expectApproxEqAbs(@as(f32, 0), at_origin.gradient[0], 1e-6);
-    try testing.expect(at_origin.loss > right.now.loss);
+    const saddle = &right.surface.model;
+    for (saddle.gradient(.{ 0, 0 })) |slope| try testing.expectApproxEqAbs(@as(f32, 0), slope, 1e-6);
+    try testing.expect(saddle.loss(.{ 0, 0 }) > right.now.loss);
 }
 
 test "heights run from 0 to 1 and follow the loss" {
@@ -497,7 +561,7 @@ test "heights run from 0 to 1 and follow the loss" {
 
 test "the surface can be sampled a few rows at a time" {
     const model = Model.init(.ravine);
-    var descent = Descent.init(.{ .model = model }, model.start);
+    var descent = Descent.init(.{ .model = model });
     try testing.expect(!descent.ready());
     descent.sampleRows(10);
     try testing.expectEqual(@as(usize, 10), descent.rows_sampled);
@@ -521,34 +585,69 @@ test "the path records the route and stays bounded" {
     try testing.expect(descent.path_len <= max_path);
     try testing.expectEqual(descent.w, descent.path[descent.path_len - 1]);
 
-    descent.restart(.{ 0, 0 });
+    descent.restartFrom(.{ 0, 0 });
     try testing.expectEqual(@as(usize, 1), descent.path_len);
     try testing.expectEqual(@as(u32, 0), descent.steps);
 }
 
-test "descent on a plane through three trained networks ends near one of them" {
+test "the recorded training of a network is replayed across its plane" {
     const weight_plane = @import("weight_plane.zig");
     const points_mod = @import("data").points;
     const nn = @import("nn");
     const points = points_mod.Points.generate(.circles, 3);
     const samples = weight_plane.pointSamples(&points);
     const hidden = [_]nn.LayerSpec{.{ .size = 8, .activation = .tanh }};
-    const recipe: weight_plane.Recipe = .{ .input_shape = .flat(2), .hidden = &hidden, .classes = 2, .epochs = 60, .learning_rate = 0.03 };
+    const recipe: weight_plane.Recipe = .{
+        .input_shape = .flat(2),
+        .hidden = &hidden,
+        .classes = 2,
+        .epochs = 60,
+        .record_interval = points_mod.point_count,
+        .learning_rate = 0.03,
+    };
 
-    var builder = try weight_plane.Builder.init(testing.allocator, samples, samples, recipe, 11);
-    defer builder.deinit();
-    while (!builder.done()) try builder.advance(5000);
-    var plane = builder.takePlane().?;
+    var plane = made: {
+        var training = try weight_plane.Training.init(testing.allocator, samples, samples, recipe, 11);
+        errdefer training.deinit();
+        while (!training.done()) training.advance(5000);
+        break :made try training.intoPlane();
+    };
     defer plane.deinit();
 
-    var descent = Descent.init(.{ .plane = &plane }, .{ 0.05 * plane.half_range, 0.03 * plane.half_range });
+    var descent = Descent.init(.{ .plane = &plane });
     while (!descent.ready()) descent.sampleRows(7);
     try testing.expect(descent.loss_max > descent.loss_min);
-    try testing.expect(descent.now.accuracy != null);
 
-    const initial = descent.now.loss;
-    for (0..400) |_| descent.step(1.0);
+    // It starts at the weights training started from, which are on the
+    // plane: there the surface is as high as the loss of the network.
+    const initial = descent.now;
+    try testing.expectEqual(plane.places[0], descent.w);
+    try testing.expectApproxEqAbs(initial.loss, initial.plane_loss.?, 1e-4);
+    try testing.expectEqual(plane.places[1], descent.next(0).?);
+
+    // The learning rate given to a step makes no difference.
+    const recordings = plane.run.count;
+    for (1..recordings) |i| {
+        try testing.expect(!descent.finished());
+        descent.step(if (i % 2 == 0) 0.0 else 100.0);
+        try testing.expectEqual(plane.places[i], descent.w);
+    }
+    try testing.expect(descent.finished());
     try testing.expect(!descent.diverged);
-    try testing.expect(descent.now.loss < initial);
-    try testing.expect(descent.heightAt(descent.w) < 0.5);
+    try testing.expectEqual(recordings, descent.path_len);
+    try testing.expectEqual(@as(?[2]f32, null), descent.next(1.0));
+    descent.step(1.0);
+    try testing.expectEqual(@as(u32, @intCast(recordings - 1)), descent.steps);
+
+    // It ends at the trained network, which is on the plane too.
+    try testing.expectEqual([2]f32{ 0, 0 }, descent.w);
+    try testing.expectApproxEqAbs(descent.now.loss, descent.now.plane_loss.?, 1e-4);
+    try testing.expect(descent.now.loss < initial.loss);
+    try testing.expect(descent.now.accuracy.? > initial.accuracy.?);
+    try testing.expect(descent.heightAt(descent.w) < descent.heightAt(descent.start));
+
+    descent.restart();
+    try testing.expectEqual(@as(u32, 0), descent.steps);
+    try testing.expectEqual(plane.places[0], descent.w);
+    try testing.expectEqual(initial.loss, descent.now.loss);
 }

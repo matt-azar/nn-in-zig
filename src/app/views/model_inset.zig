@@ -1,7 +1,7 @@
 //! A small picture of what the model on the Descent tab does with its
 //! current weights: the line or curve it fits, the regions a classifier
-//! assigns to each class, or its reading of a few digits. It ties the place
-//! on the loss surface to the model that place stands for.
+//! assigns to each class, or its reading of a few digits. It shows the model
+//! that the ball on the loss surface stands for.
 const std = @import("std");
 const c = @import("sdl");
 const mnist = @import("data").mnist;
@@ -23,13 +23,14 @@ pub const digit_count = digits_per_side * digits_per_side;
 const digits_texture_side = digits_per_side * mnist.image_rows;
 
 pub const Content = union(enum) {
-    /// A model with two weights and the data it is fitted to.
-    model: *const descent_mod.Model,
-    /// A network classifying points; the weights are a place on `plane`.
-    points: struct { plane: *WeightPlane, points: *const points_mod.Points },
-    /// A network reading digits: the first `digit_count` samples of `plane`,
-    /// whose pictures were given to `setDigits`.
-    digits: *WeightPlane,
+    /// A model with the two weights `w`, and the data it is fitted to.
+    model: struct { model: *const descent_mod.Model, w: [2]f32 },
+    /// A network classifying points, with the weights it had at a recording
+    /// of its training.
+    points: struct { plane: *WeightPlane, recording: usize, points: *const points_mod.Points },
+    /// A network reading digits, likewise: the first `digit_count` samples
+    /// of `plane`, whose pictures were given to `setDigits`.
+    digits: struct { plane: *WeightPlane, recording: usize },
 
     pub fn caption(self: Content) []const u8 {
         return switch (self) {
@@ -88,24 +89,24 @@ pub const ModelInset = struct {
         _ = c.SDL_UpdateTexture(self.digits_texture, null, &pixels, digits_texture_side * @sizeOf(u32));
     }
 
-    /// Draws the model with the weights `w` into `rect`.
-    pub fn draw(self: *ModelInset, ui: *Ui, rect: Rect, content: Content, w: [2]f32) void {
+    /// Draws the model into `rect`.
+    pub fn draw(self: *ModelInset, ui: *Ui, rect: Rect, content: Content) void {
         ui.panel(rect.inset(-1), theme.field, theme.border);
         var clip: c.SDL_Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
         _ = c.SDL_RenderSetClipRect(self.renderer, &clip);
         defer _ = c.SDL_RenderSetClipRect(self.renderer, null);
 
         switch (content) {
-            .model => |model| drawFit(ui, rect, model, w),
+            .model => |shown| drawFit(ui, rect, shown.model, shown.w),
             .points => |shown| {
-                shown.plane.setWeights(w);
+                shown.plane.loadRecording(shown.recording);
                 var pixels: [boundary_side * boundary_side]u32 = undefined;
                 boundary.render(&shown.plane.net, &pixels, boundary_side);
                 _ = c.SDL_UpdateTexture(self.boundary_texture, null, &pixels, boundary_side * @sizeOf(u32));
                 _ = c.SDL_RenderCopy(self.renderer, self.boundary_texture, null, &clip);
                 boundary.drawPoints(ui, rect, shown.points, 3);
             },
-            .digits => |plane| self.drawDigits(ui, rect, plane, w),
+            .digits => |shown| self.drawDigits(ui, rect, shown.plane, shown.recording),
         }
     }
 
@@ -166,11 +167,11 @@ pub const ModelInset = struct {
 
     /// A few digits, each with the network's answer: green if right, red if
     /// wrong.
-    fn drawDigits(self: *ModelInset, ui: *Ui, rect: Rect, plane: *WeightPlane, w: [2]f32) void {
+    fn drawDigits(self: *ModelInset, ui: *Ui, rect: Rect, plane: *WeightPlane, recording: usize) void {
         var dst: c.SDL_Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
         _ = c.SDL_RenderCopy(self.renderer, self.digits_texture, null, &dst);
 
-        plane.setWeights(w);
+        plane.loadRecording(recording);
         const cell_w = @divTrunc(rect.w, digits_per_side);
         const cell_h = @divTrunc(rect.h, digits_per_side);
         for (0..@min(digit_count, plane.samples.count())) |digit| {

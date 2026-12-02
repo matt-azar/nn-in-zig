@@ -2,8 +2,10 @@
 //! a contour map and in three dimensions.
 //!
 //! The surface is either the whole loss surface of a model with two weights,
-//! or a plane through the weight space of a network that is trained here:
-//! see weight_plane.zig.
+//! on which gradient descent runs here, or a plane through the weight space
+//! of a network. The network is trained here, by the same stochastic
+//! gradient descent as on the other tabs, and its recorded training is then
+//! replayed across the plane: see weight_plane.zig.
 const std = @import("std");
 const c = @import("sdl");
 const nn = @import("nn");
@@ -20,6 +22,7 @@ const Surface3d = surface_3d.Surface3d;
 const model_inset = @import("model_inset.zig");
 const schedule_control = @import("schedule_control.zig");
 const schedule_mod = @import("../schedule.zig");
+const Schedule = schedule_mod.Schedule;
 const rich_text = @import("../rich_text.zig");
 const ModelInset = model_inset.ModelInset;
 const ui_mod = @import("../ui.zig");
@@ -28,7 +31,8 @@ const Rect = ui_mod.Rect;
 const theme = ui_mod.theme;
 
 const max_learning_rate = 100.0;
-/// The numbers of the schedules are per step of gradient descent.
+/// The numbers of the schedules are per step: of gradient descent on a
+/// model, or from one recording of a network's training to the next.
 const schedule_defaults: schedule_control.Defaults = .{
     .kind = .constant,
     .exponential = "0.98",
@@ -40,13 +44,13 @@ const schedule_defaults: schedule_control.Defaults = .{
 /// enough that descent which is diverging on the bowl is caught in time.
 const plateau_window = 5;
 
-/// What descent runs on.
+/// What is shown.
 const Scenario = enum {
-    // Models with two weights; see descent.zig.
+    // Models with two weights, for gradient descent; see descent.zig.
     bowl,
     ravine,
     saddle,
-    // Networks, on a plane through three trained copies.
+    // Networks, each trained here and shown on a plane through its training.
     spiral,
     circles,
     xor,
@@ -82,12 +86,12 @@ const Scenario = enum {
         };
     }
 
-    /// A learning rate that shows descent well.
+    /// A learning rate that shows descent well, or that trains the network
+    /// well.
     fn defaultRate(self: Scenario) f32 {
         return switch (self) {
             .bowl, .ravine, .saddle => descent_mod.Model.init(self.modelKind().?).default_rate,
-            .spiral, .circles, .xor => 5.0,
-            .digits => 8.0,
+            .spiral, .circles, .xor, .digits => 0.01,
         };
     }
 
@@ -101,7 +105,7 @@ const Scenario = enum {
             .ravine => .{ .yaw = -0.95, .pitch = 0.62 },
             // Into the valley that descent reaches from the default start.
             .saddle => .{ .yaw = 0.6 + std.math.pi, .pitch = 0.62 },
-            // From high up: the basins can be anywhere.
+            // From high up: the route can go anywhere.
             .spiral, .circles, .xor, .digits => .{ .yaw = 0.6, .pitch = 0.95 },
         };
     }
@@ -114,19 +118,45 @@ const network_scenarios = [_]Scenario{ .spiral, .circles, .xor, .digits };
 // those of the 2D Classifier tab.
 const point_hidden = [_]nn.LayerSpec{ .{ .size = 16 }, .{ .size = 16 } };
 const digit_hidden = [_]nn.LayerSpec{.{ .size = 16 }};
-/// The digit networks are trained on this many images, and the loss on the
-/// plane is measured on the first `digits_shown` of them.
+/// The digit network is trained on this many images, and the loss is
+/// measured on the first `digits_shown` of them.
 const digits_trained = 10_000;
 const digits_shown = 400;
 const digit_size = 28 * 28;
+/// The weights of the digit network are recorded after every this many
+/// images. Those of a classifier of points are recorded after every epoch.
+const digits_record_interval = 100;
 
-fn recipeOf(scenario: Scenario) weight_plane.Recipe {
-    return switch (scenario) {
-        .spiral => .{ .input_shape = .flat(2), .hidden = &point_hidden, .classes = 2, .epochs = 400, .learning_rate = 0.01 },
-        .circles, .xor => .{ .input_shape = .flat(2), .hidden = &point_hidden, .classes = 2, .epochs = 150, .learning_rate = 0.01 },
-        .digits => .{ .input_shape = .flat(digit_size), .hidden = &digit_hidden, .classes = 10, .epochs = 2, .learning_rate = 0.01 },
-        .bowl, .ravine, .saddle => unreachable,
+/// How the network of a scenario is trained, with the learning rate and
+/// schedule that are set.
+fn recipeOf(scenario: Scenario, learning_rate: f32, schedule: Schedule) weight_plane.Recipe {
+    const classifier: weight_plane.Recipe = .{
+        .input_shape = .flat(2),
+        .hidden = &point_hidden,
+        .classes = 2,
+        .epochs = 150,
+        .record_interval = points_mod.point_count,
+        .learning_rate = learning_rate,
+        .schedule = schedule,
     };
+    switch (scenario) {
+        .spiral => {
+            var recipe = classifier;
+            recipe.epochs = 400;
+            return recipe;
+        },
+        .circles, .xor => return classifier,
+        .digits => return .{
+            .input_shape = .flat(digit_size),
+            .hidden = &digit_hidden,
+            .classes = 10,
+            .epochs = 2,
+            .record_interval = digits_record_interval,
+            .learning_rate = learning_rate,
+            .schedule = schedule,
+        },
+        .bowl, .ravine, .saddle => unreachable,
+    }
 }
 
 /// How fast descent runs at each speed setting.
@@ -137,8 +167,8 @@ const speeds = [_]Speed{
     .{ .label = "16x", .frames_per_step = 1, .steps_per_frame = 2 },
 };
 
-/// Milliseconds per frame spent on training the networks or measuring
-/// their loss surface, which keeps the window responsive meanwhile.
+/// Milliseconds per frame spent on training a network or measuring its
+/// loss surface, which keeps the window responsive meanwhile.
 const work_budget_ms = 9;
 
 // ---- layout ----
@@ -161,7 +191,7 @@ const map_size = 206;
 const map_rect: Rect = .{ .x = left_x + @divTrunc(260 - map_size, 2), .y = 438, .w = map_size, .h = map_size };
 const view_rect: Rect = .{ .x = right_card.x + 10, .y = 104, .w = 560, .h = 530 };
 const inset_rect: Rect = .{ .x = view_rect.x + view_rect.w - 152, .y = view_rect.y + 6, .w = 144, .h = 144 };
-const new_surface_rect: Rect = .{ .x = right_card.x + right_card.w - 140, .y = 66, .w = 120, .h = 30 };
+const new_run_rect: Rect = .{ .x = right_card.x + right_card.w - 140, .y = 66, .w = 120, .h = 30 };
 
 fn modelRect(index: usize) Rect {
     return .{ .x = left_x + @as(i32, @intCast(index)) * 88, .y = 108, .w = 84, .h = 30 };
@@ -180,24 +210,25 @@ fn buttonRect(index: usize) Rect {
 }
 
 /// Widget identifiers; kept apart from those of the other tabs.
-const Id = enum(u32) { scenario_first = 200, rate = 210, speed_first = 215, start = 220, step, reset, new_surface, schedule, schedule_number };
+const Id = enum(u32) { scenario_first = 200, rate = 210, speed_first = 215, start = 220, step, reset, new_run, schedule, schedule_number };
 
 fn id(widget: Id) u32 {
     return @backingInt(widget);
 }
 
 const Stage = enum {
-    /// The networks are being trained.
+    /// The network is being trained.
     training,
-    /// Their loss surface is being measured.
+    /// Its loss surface is being measured.
     measuring,
-    /// The surface is shown and descent can run.
+    /// The surface is shown, and descent or the replay can run.
     ready,
-    /// The surface could not be made.
+    /// The surface could not be made; `failure` says why.
     failed,
 };
 
-const solution_names = [weight_plane.solution_count][]const u8{ "A", "B", "C" };
+/// Where the training of a network ended, which is the middle of its plane.
+const end_landmark = [_]surface_3d.Landmark{.{ .w = .{ 0, 0 }, .label = "end" }};
 
 pub const DescentView = struct {
     allocator: std.mem.Allocator,
@@ -207,24 +238,27 @@ pub const DescentView = struct {
 
     scenario: Scenario = .bowl,
     stage: Stage = .failed,
+    failure: []const u8 = "",
     /// Valid from the stage `measuring` on.
     descent: Descent = undefined,
-    /// Where descent starts from when reset.
-    start: [2]f32 = .{ 0, 0 },
 
     // For the network scenarios.
-    builder: ?weight_plane.Builder = null,
+    training: ?weight_plane.Training = null,
     plane: ?*WeightPlane = null,
+    /// The learning rate and schedule the network was last trained with.
+    run_rate: f32 = 0,
+    run_schedule: Schedule = .constant,
     /// The points the classifiers of points are trained on.
     points: points_mod.Points = undefined,
-    /// The images the digit networks are trained on, as network inputs.
+    /// The images the digit network is trained on, as network inputs.
     digit_inputs: ?[]f32 = null,
 
     rate_field: ui_mod.TextField = .init(""),
     /// The learning rate as entered: where the schedule starts from.
     learning_rate: f32 = 0.1,
     schedule: schedule_control.ScheduleControl = .init(schedule_defaults),
-    /// The learning rate as the schedule changes it, with time in steps.
+    /// For descent on a model: the learning rate as the schedule changes
+    /// it, with time in steps. (A network's training has its own.)
     rate: schedule_mod.Rate = .init(.constant, 0.1, 0, plateau_window),
     schedule_invalid: bool = false,
     speed: usize = 0,
@@ -283,7 +317,7 @@ pub const DescentView = struct {
     }
 
     pub fn deinit(self: *DescentView) void {
-        self.releaseNetworks();
+        self.releaseNetwork();
         if (self.digit_inputs) |inputs| self.allocator.free(inputs);
         self.inset.deinit();
         self.surface.deinit();
@@ -292,10 +326,10 @@ pub const DescentView = struct {
         c.SDL_DestroyTexture(self.map_texture);
     }
 
-    /// Frees the networks of a network scenario and their plane.
-    fn releaseNetworks(self: *DescentView) void {
-        if (self.builder) |*builder| builder.deinit();
-        self.builder = null;
+    /// Frees the network of a network scenario, its training and its plane.
+    fn releaseNetwork(self: *DescentView) void {
+        if (self.training) |*training| training.deinit();
+        self.training = null;
         if (self.plane) |plane| {
             plane.deinit();
             self.allocator.destroy(plane);
@@ -306,7 +340,6 @@ pub const DescentView = struct {
     /// Switches to another scenario, with its own learning rate and view.
     fn setScenario(self: *DescentView, scenario: Scenario) void {
         self.scenario = scenario;
-        self.rate_invalid = false;
         self.surface.view = scenario.defaultView();
         self.learning_rate = scenario.defaultRate();
         var buffer: [16]u8 = undefined;
@@ -319,24 +352,38 @@ pub const DescentView = struct {
     }
 
     /// Makes the surface of the current scenario. For a network this
-    /// trains new networks, so the surface differs every time.
+    /// trains a new network with the learning rate and schedule that are
+    /// set, so the surface differs every time.
     fn build(self: *DescentView) void {
         self.running = false;
         self.placing = false;
-        self.releaseNetworks();
+        self.rate_invalid = false;
+        self.schedule_invalid = false;
+        self.releaseNetwork();
         if (self.scenario.modelKind()) |kind| {
             self.descent = Descent.initModel(kind);
-            self.start = self.descent.surface.model.start;
             self.surfaceReady();
         } else {
-            self.startTraining() catch {
-                self.releaseNetworks();
-                self.stage = .failed;
-            };
+            self.startTraining() catch |err| self.fail(err);
         }
     }
 
+    /// The surface could not be made.
+    fn fail(self: *DescentView, err: anyerror) void {
+        self.releaseNetwork();
+        self.stage = .failed;
+        self.failure = switch (err) {
+            error.Diverged => "Training diverged: the learning rate is too large.",
+            error.UnusableSettings => "Training needs a learning rate and a schedule it can use.",
+            else => "This surface could not be made.",
+        };
+    }
+
     fn startTraining(self: *DescentView) !void {
+        if (!self.readRate()) return error.UnusableSettings;
+        self.run_rate = self.learning_rate;
+        self.run_schedule = self.rate.schedule;
+
         const random = self.seed_prng.random();
         var train: weight_plane.Samples = undefined;
         var shown: weight_plane.Samples = undefined;
@@ -347,7 +394,9 @@ pub const DescentView = struct {
         } else {
             // Typed, because @min with a constant gives a type too small
             // for the multiplications below.
-            const count: usize = @min(digits_trained, self.dataset.train_images.count);
+            const available: usize = @min(digits_trained, self.dataset.train_images.count);
+            // Whole intervals between recordings.
+            const count = available - available % digits_record_interval;
             if (count < digits_shown) return error.NotEnoughImages;
             if (self.digit_inputs == null) {
                 const inputs = try self.allocator.alloc(f32, count * digit_size);
@@ -358,23 +407,21 @@ pub const DescentView = struct {
             train = .{ .inputs = inputs, .labels = self.dataset.train_labels[0..count], .input_size = digit_size };
             shown = .{ .inputs = inputs[0 .. digits_shown * digit_size], .labels = self.dataset.train_labels[0..digits_shown], .input_size = digit_size };
         }
-        self.builder = try weight_plane.Builder.init(self.allocator, train, shown, recipeOf(self.scenario), random.int(u64));
+        const recipe = recipeOf(self.scenario, self.run_rate, self.run_schedule);
+        self.training = try weight_plane.Training.init(self.allocator, train, shown, recipe, random.int(u64));
         self.stage = .training;
     }
 
-    /// The networks are trained: lays the plane through them.
+    /// The network is trained: lays the plane through its training.
     fn startMeasuring(self: *DescentView) !void {
         const plane = try self.allocator.create(WeightPlane);
         errdefer self.allocator.destroy(plane);
-        plane.* = self.builder.?.takePlane() orelse return error.NoPlane;
+        plane.* = try self.training.?.intoPlane();
+        // The plane has taken over what the training held.
+        self.training = null;
         self.plane = plane;
-        self.builder.?.deinit();
-        self.builder = null;
 
-        // A little off the middle of the three networks, which is high
-        // ground between them.
-        self.start = .{ 0.06 * plane.half_range, 0.04 * plane.half_range };
-        self.descent = Descent.init(.{ .plane = plane }, self.start);
+        self.descent = Descent.init(.{ .plane = plane });
         self.stage = .measuring;
     }
 
@@ -394,7 +441,8 @@ pub const DescentView = struct {
         self.restartSchedule();
     }
 
-    /// Reads the learning rate and its schedule from their fields. Returns
+    /// Reads the learning rate and its schedule from their fields: for the
+    /// next steps of descent on a model, or for training a network. Returns
     /// false if either is not usable; what was in use then stays in use.
     fn readRate(self: *DescentView) bool {
         const rate = std.fmt.parseFloat(f32, self.rate_field.slice()) catch 0.0;
@@ -412,15 +460,34 @@ pub const DescentView = struct {
         return if (self.stage == .ready) @floatFromInt(self.descent.steps) else 0.0;
     }
 
-    /// The learning rate of the next step.
-    fn currentRate(self: *const DescentView) f32 {
-        return self.rate.at(self.time());
+    /// Whether what is shown is a model with two weights, on which descent
+    /// runs here, and not the recorded training of a network.
+    fn onModel(self: *const DescentView) bool {
+        return self.scenario.modelKind() != null;
     }
 
-    /// Takes one step with the learning rate the schedule gives it.
+    /// The learning rate of the next step: of descent on a model, or the
+    /// one the network was trained with from the recording shown.
+    fn currentRate(self: *const DescentView) f32 {
+        if (self.onModel()) return self.rate.at(self.time());
+        if (self.stage != .ready) return self.run_rate;
+        return self.plane.?.run.rates[self.descent.steps];
+    }
+
+    /// Takes one step: of descent, with the learning rate the schedule
+    /// gives it, or to the next recording of the network's training.
     fn takeStep(self: *DescentView) void {
         self.descent.step(self.currentRate());
-        if (!self.descent.diverged) self.rate.observe(self.descent.now.loss);
+        if (self.onModel() and !self.descent.diverged) self.rate.observe(self.descent.now.loss);
+    }
+
+    /// Whether a network was trained with other settings than are entered
+    /// now, so that they only take effect on a new run.
+    fn settingsChanged(self: *DescentView) bool {
+        if (self.onModel()) return false;
+        const rate = std.fmt.parseFloat(f32, self.rate_field.slice()) catch return false;
+        const schedule = self.schedule.schedule(null) orelse return false;
+        return rate != self.run_rate or !std.meta.eql(schedule, self.run_schedule);
     }
 
     /// The schedule starts over: descent is at step 0 again.
@@ -445,35 +512,49 @@ pub const DescentView = struct {
         return self.isBusy() or (self.canStep() and self.descent.steps == 0);
     }
 
-    /// For the self-test: whether a surface was made and descent ran on it.
+    /// For the self-test: whether a surface was made and the training of
+    /// the network was replayed on it.
     pub fn selfTestPassed(self: *const DescentView) bool {
         return self.stage == .ready and self.descent.steps > 0 and !self.descent.diverged;
     }
 
     fn canStep(self: *const DescentView) bool {
-        return self.stage == .ready and !self.descent.diverged;
+        return self.stage == .ready and !self.descent.diverged and !self.descent.finished();
+    }
+
+    /// Descent on a model takes its steps with the settings as they are
+    /// entered, which have to be usable. The training of a network is
+    /// already recorded.
+    fn settingsAllowStep(self: *DescentView) bool {
+        return !self.onModel() or self.readRate();
     }
 
     pub fn toggleRunning(self: *DescentView, ui: *Ui) void {
         if (self.running) {
             self.running = false;
-        } else if (self.canStep() and self.readRate()) {
+        } else if (self.canStep() and self.settingsAllowStep()) {
             self.running = true;
             self.frames_since_step = 0;
             ui.focus = null;
         }
     }
 
-    /// Takes exactly one step of gradient descent.
+    /// Takes exactly one step.
     fn step(self: *DescentView, ui: *Ui) void {
-        if (self.running or !self.canStep() or !self.readRate()) return;
+        if (self.running or !self.canStep() or !self.settingsAllowStep()) return;
         ui.focus = null;
         self.takeStep();
     }
 
-    fn restart(self: *DescentView, start: [2]f32) void {
-        self.start = start;
-        self.descent.restart(start);
+    /// Goes back to where the path starts.
+    fn restart(self: *DescentView) void {
+        self.descent.restart();
+        self.restartSchedule();
+    }
+
+    /// Starts descent on a model over from the weights `start`.
+    fn restartFrom(self: *DescentView, start: [2]f32) void {
+        self.descent.restartFrom(start);
         self.restartSchedule();
     }
 
@@ -482,18 +563,9 @@ pub const DescentView = struct {
         const began = c.SDL_GetTicks();
         switch (self.stage) {
             .training => {
-                const builder = &self.builder.?;
-                while (!builder.done() and c.SDL_GetTicks() - began < work_budget_ms) {
-                    builder.advance(256) catch {
-                        self.releaseNetworks();
-                        self.stage = .failed;
-                        return;
-                    };
-                }
-                if (builder.done()) self.startMeasuring() catch {
-                    self.releaseNetworks();
-                    self.stage = .failed;
-                };
+                const training = &self.training.?;
+                while (!training.done() and c.SDL_GetTicks() - began < work_budget_ms) training.advance(256);
+                if (training.done()) self.startMeasuring() catch |err| self.fail(err);
             },
             .measuring => {
                 while (!self.descent.ready() and c.SDL_GetTicks() - began < work_budget_ms) self.descent.sampleRows(1);
@@ -502,15 +574,15 @@ pub const DescentView = struct {
             .ready => {
                 if (!self.running) return;
                 // The learning rate and its schedule can be changed while
-                // descent runs.
-                _ = self.readRate();
+                // descent runs on a model.
+                if (self.onModel()) _ = self.readRate();
 
                 self.frames_since_step += 1;
                 const speed = speeds[self.speed];
                 if (self.frames_since_step < speed.frames_per_step) return;
                 self.frames_since_step = 0;
                 for (0..speed.steps_per_frame) |_| self.takeStep();
-                if (self.descent.diverged) self.running = false;
+                if (!self.canStep()) self.running = false;
             },
             .failed => {},
         }
@@ -519,20 +591,21 @@ pub const DescentView = struct {
     pub fn handleEvent(self: *DescentView, event: *const c.SDL_Event) void {
         switch (event.type) {
             c.SDL_MOUSEBUTTONDOWN => if (event.button.button == c.SDL_BUTTON_LEFT) {
-                if (new_surface_rect.contains(event.button.x, event.button.y)) {
+                if (new_run_rect.contains(event.button.x, event.button.y)) {
                     // A button; see `drawSurfaceCard`.
                 } else if (view_rect.contains(event.button.x, event.button.y)) {
                     self.rotating = true;
-                } else if (self.stage == .ready and map_rect.contains(event.button.x, event.button.y)) {
+                } else if (self.stage == .ready and self.onModel() and map_rect.contains(event.button.x, event.button.y)) {
+                    // Descent on a model can start anywhere.
                     self.placing = true;
-                    self.restart(self.mapWeights(event.button.x, event.button.y));
+                    self.restartFrom(self.mapWeights(event.button.x, event.button.y));
                 }
             },
             c.SDL_MOUSEMOTION => {
                 if (self.rotating) {
                     self.surface.rotate(event.motion.xrel, event.motion.yrel);
                 } else if (self.placing and self.stage == .ready) {
-                    self.restart(self.mapWeights(event.motion.x, event.motion.y));
+                    self.restartFrom(self.mapWeights(event.motion.x, event.motion.y));
                 }
             },
             c.SDL_MOUSEBUTTONUP => if (event.button.button == c.SDL_BUTTON_LEFT) {
@@ -569,19 +642,16 @@ pub const DescentView = struct {
 
     /// Where the next step leads, or null if it is too short to show.
     fn nextStep(self: *const DescentView) ?[2]f32 {
-        if (self.descent.diverged) return null;
-        const next_weights = self.descent.nextWeights(self.currentRate());
+        const next_weights = self.descent.next(self.currentRate()) orelse return null;
         const now = self.descent.toUnit(self.descent.w);
         const next = self.descent.toUnit(next_weights);
         const visible = @abs(next[0] - now[0]) + @abs(next[1] - now[1]) > 1e-5;
         return if (visible) next_weights else null;
     }
 
-    /// The trained networks as places to mark, for a network scenario.
-    fn landmarks(self: *const DescentView, buffer: *[weight_plane.solution_count]surface_3d.Landmark) []const surface_3d.Landmark {
-        const plane = self.plane orelse return buffer[0..0];
-        for (buffer, plane.solutions, solution_names) |*landmark, place, name| landmark.* = .{ .w = place, .label = name };
-        return buffer;
+    /// The places to mark with a name.
+    fn landmarks(self: *const DescentView) []const surface_3d.Landmark {
+        return if (self.onModel()) &.{} else &end_landmark;
     }
 
     fn drawMap(self: *DescentView, ui: *Ui) void {
@@ -592,10 +662,11 @@ pub const DescentView = struct {
         _ = c.SDL_RenderSetClipRect(self.renderer, &clip);
         defer _ = c.SDL_RenderSetClipRect(self.renderer, null);
 
-        var landmark_buffer: [weight_plane.solution_count]surface_3d.Landmark = undefined;
-        for (self.landmarks(&landmark_buffer)) |landmark| {
+        for (self.landmarks()) |landmark| {
             const place = self.mapPixel(landmark.w);
-            ui.landmark(place[0], place[1], landmark.label);
+            // The name goes where the map has room for it.
+            const fits = place[0] + ui.landmarkNameWidth(landmark.label) < map_rect.x + map_rect.w;
+            ui.landmark(place[0], place[1], landmark.label, if (fits) .right else .left);
         }
 
         for ([_]bool{ false, true }) |top| {
@@ -642,7 +713,7 @@ pub const DescentView = struct {
     /// One line saying what model the surface belongs to.
     fn describe(self: *const DescentView, buffer: []u8) []const u8 {
         if (self.scenario.modelKind()) |kind| return kind.formula();
-        const plane = self.plane orelse return "A network, trained three times";
+        const plane = self.plane orelse return "A network, trained here";
         var architecture: [64]u8 = undefined;
         return std.fmt.bufPrint(buffer, "Network {s}: {d} weights", .{ plane.net.describe(&architecture), plane.net.parameterCount() }) catch "";
     }
@@ -690,60 +761,60 @@ pub const DescentView = struct {
         if (ui.button(id(.step), buttonRect(1), "Step", .secondary, !self.running and self.canStep())) self.step(ui);
         if (ui.button(id(.reset), buttonRect(2), "Reset", .secondary, ready)) {
             self.running = false;
-            self.restart(self.start);
+            self.restart();
         }
 
         if (!ready) {
             ui.panel(map_rect.inset(-1), theme.field, theme.border);
+            self.drawStatus(ui);
             return;
         }
         const descent = &self.descent;
 
-        // The weights of a two-weight model are worth reading; a place on a
-        // plane through a network's weight space is not, so there the
-        // accuracy of the network is shown.
+        // The weights of a two-weight model are worth reading. A place on a
+        // plane through a network's weight space is not: there the accuracy
+        // of the network is shown, and the loss on the plane under it, which
+        // is not quite the loss of the network.
         const is_model = descent.surface == .model;
-        const columns = [_]struct { label: []const u8, x: i32 }{
+        const Column = struct { label: []const u8, x: i32 };
+        const columns = if (is_model) [_]Column{
             .{ .label = "Step", .x = left_x },
             .{ .label = "Loss", .x = left_x + 62 },
-            .{ .label = if (is_model) "w1" else "Accuracy", .x = left_x + 142 },
-            .{ .label = if (is_model) "w2" else "", .x = left_x + 204 },
+            .{ .label = "w1", .x = left_x + 142 },
+            .{ .label = "w2", .x = left_x + 204 },
+        } else [_]Column{
+            .{ .label = "Epoch", .x = left_x },
+            .{ .label = "Loss", .x = left_x + 50 },
+            .{ .label = "Accuracy", .x = left_x + 116 },
+            .{ .label = "On plane", .x = left_x + 196 },
         };
         const values_y = statistics_y + 18;
         for (columns) |column| ui.text(column.x, statistics_y, column.label, .small, theme.text_dim);
-        ui.text(columns[0].x, values_y, std.fmt.bufPrint(&buffer, "{d}", .{descent.steps}) catch "", .body, theme.text);
+        const progress = switch (descent.surface) {
+            .model => std.fmt.bufPrint(&buffer, "{d}", .{descent.steps}) catch "",
+            .plane => |plane| epochs: {
+                const epoch = plane.run.epochAt(descent.steps);
+                const decimals: usize = if (plane.run.recordsWholeEpochs()) 0 else 2;
+                break :epochs std.fmt.bufPrint(&buffer, "{d:.[1]}", .{ epoch, decimals }) catch "";
+            },
+        };
+        ui.text(columns[0].x, values_y, progress, .body, theme.text);
         if (descent.diverged) {
-            for (columns[1..]) |column| {
-                if (column.label.len > 0) ui.text(column.x, values_y, "-", .body, theme.text);
-            }
+            for (columns[1..]) |column| ui.text(column.x, values_y, "-", .body, theme.text);
         } else {
-            ui.text(columns[1].x, values_y, std.fmt.bufPrint(&buffer, "{d:.4}", .{descent.now.loss}) catch "", .body, theme.text);
-            if (descent.now.accuracy) |accuracy| {
-                ui.text(columns[2].x, values_y, std.fmt.bufPrint(&buffer, "{d:.1}%", .{100.0 * accuracy}) catch "", .body, theme.text);
-            } else {
+            const now = descent.now;
+            ui.text(columns[1].x, values_y, lossText(&buffer, now.loss), .body, theme.text);
+            if (is_model) {
                 ui.text(columns[2].x, values_y, std.fmt.bufPrint(&buffer, "{d:.2}", .{descent.w[0]}) catch "", .body, theme.text);
                 ui.text(columns[3].x, values_y, std.fmt.bufPrint(&buffer, "{d:.2}", .{descent.w[1]}) catch "", .body, theme.text);
+            } else {
+                ui.text(columns[2].x, values_y, std.fmt.bufPrint(&buffer, "{d:.1}%", .{100.0 * now.accuracy.?}) catch "", .body, theme.text);
+                ui.text(columns[3].x, values_y, lossText(&buffer, now.plane_loss.?), .body, theme.text);
             }
         }
 
         self.drawMap(ui);
-
-        // One line of status, the most important first.
-        if (self.rate_invalid) {
-            const message = std.fmt.bufPrint(&buffer, "Learning rate: above 0, at most {d}.", .{max_learning_rate}) catch "";
-            ui.text(left_x, status_y, message, .small, theme.warning);
-        } else if (self.schedule_invalid) {
-            ui.text(left_x, status_y, self.schedule.requirement(), .small, theme.warning);
-        } else if (descent.diverged) {
-            ui.text(left_x, status_y, "Diverged: the learning rate is too large.", .small, theme.danger_hover);
-        } else if (self.nextStep() == null) {
-            ui.text(left_x, status_y, "The step is too short to show.", .small, theme.text_dim);
-        } else if (self.arrow_enlarged >= 1.5) {
-            const message = std.fmt.bufPrint(&buffer, "Arrow enlarged {d:.0} times, to be visible", .{self.arrow_enlarged}) catch "";
-            ui.text(left_x, status_y, message, .small, theme.text_dim);
-        } else if (self.arrow_enlarged < 0.95) {
-            ui.text(left_x, status_y, "Arrow shortened, to fit", .small, theme.text_dim);
-        }
+        self.drawStatus(ui);
 
         // What the markers are.
         ui.strokeRect(.{ .x = left_x, .y = 658, .w = 9, .h = 9 }, theme.text);
@@ -754,6 +825,38 @@ pub const DescentView = struct {
         ui.text(left_x + 150, 654, "next step", .small, theme.text_dim);
     }
 
+    /// One line of status above the map, the most important first.
+    fn drawStatus(self: *DescentView, ui: *Ui) void {
+        var buffer: [96]u8 = undefined;
+        if (self.rate_invalid) {
+            const message = std.fmt.bufPrint(&buffer, "Learning rate: above 0, at most {d}.", .{max_learning_rate}) catch "";
+            ui.text(left_x, status_y, message, .small, theme.warning);
+        } else if (self.schedule_invalid) {
+            ui.text(left_x, status_y, self.schedule.requirement(), .small, theme.warning);
+        } else if (self.stage != .ready) {
+            // Nothing to say about a path that is not there.
+        } else if (self.descent.diverged) {
+            ui.text(left_x, status_y, "Diverged: the learning rate is too large.", .small, theme.danger_hover);
+        } else if (self.settingsChanged()) {
+            ui.text(left_x, status_y, "New run trains with these settings.", .small, theme.text_dim);
+        } else if (self.descent.finished()) {
+            ui.text(left_x, status_y, "Training ended here.", .small, theme.text_dim);
+        } else if (self.nextStep() == null) {
+            ui.text(left_x, status_y, "The step is too short to show.", .small, theme.text_dim);
+        } else if (self.arrow_enlarged >= 1.5) {
+            const message = std.fmt.bufPrint(&buffer, "Arrow enlarged {d:.0} times, to be visible", .{self.arrow_enlarged}) catch "";
+            ui.text(left_x, status_y, message, .small, theme.text_dim);
+        } else if (self.arrow_enlarged < 0.95) {
+            ui.text(left_x, status_y, "Arrow shortened, to fit", .small, theme.text_dim);
+        }
+    }
+
+    /// Writes a loss with as many decimals as there is room for.
+    fn lossText(buffer: []u8, loss: f32) []const u8 {
+        const decimals: usize = if (loss < 10) 4 else if (loss < 100) 3 else 1;
+        return std.fmt.bufPrint(buffer, "{d:.[1]}", .{ loss, decimals }) catch "";
+    }
+
     /// Writes `value` with three decimals and a true minus sign, as in the
     /// equations of the help text.
     fn signedNumber(buffer: []u8, value: f32) []const u8 {
@@ -761,31 +864,48 @@ pub const DescentView = struct {
     }
 
     /// Shows the gradient at the current weights in the corner of the
-    /// surface: its two components, its size, and the length of the step
-    /// that the learning rate makes of it. It changes with every step.
+    /// surface, and it changes with every step. For a model: its two
+    /// components, its size, and the length of the step that the learning
+    /// rate makes of it. For a network, whose gradient has a number for
+    /// every weight: its size.
     fn drawGradient(self: *DescentView, ui: *Ui) void {
-        const gradient = self.descent.now.gradient;
-        const size = @sqrt(gradient[0] * gradient[0] + gradient[1] * gradient[1]);
+        const now = self.descent.now;
         var first: [48]u8 = undefined;
         var second: [48]u8 = undefined;
         var line_buffers: [2][160]u8 = undefined;
-        const lines = [2][]const u8{
-            std.fmt.bufPrint(&line_buffers[0], "\\nabla L = ({s}, {s})", .{
-                signedNumber(&first, gradient[0]),
-                signedNumber(&second, gradient[1]),
-            }) catch "",
-            std.fmt.bufPrint(&line_buffers[1], "|\\nabla L| = {d:.3}      step η |\\nabla L| = {d:.4}", .{
-                size,
-                self.currentRate() * size,
-            }) catch "",
-        };
+        var lines: [2][]const u8 = undefined;
+        var line_count: usize = 2;
+        switch (self.descent.surface) {
+            .model => {
+                lines[0] = std.fmt.bufPrint(&line_buffers[0], "\\nabla L = ({s}, {s})", .{
+                    signedNumber(&first, now.gradient[0]),
+                    signedNumber(&second, now.gradient[1]),
+                }) catch "";
+                lines[1] = std.fmt.bufPrint(&line_buffers[1], "|\\nabla L| = {d:.3}      step η |\\nabla L| = {d:.4}", .{
+                    now.gradient_size,
+                    self.currentRate() * now.gradient_size,
+                }) catch "";
+            },
+            .plane => |plane| {
+                lines[0] = std.fmt.bufPrint(&line_buffers[0], "|\\nabla L| = {d:.3}      over all {d} weights", .{
+                    now.gradient_size,
+                    plane.net.parameterCount(),
+                }) catch "";
+                line_count = 1;
+            },
+        }
 
         const line_height = ui.textHeight(.body) + 4;
         var width: i32 = 0;
-        for (lines) |line| width = @max(width, rich_text.math(ui, line, .text, 0, 0, null).w);
-        const frame: Rect = .{ .x = view_rect.x + 6, .y = view_rect.y + 6, .w = width + 20, .h = 2 * line_height + 12 };
+        for (lines[0..line_count]) |line| width = @max(width, rich_text.math(ui, line, .text, 0, 0, null).w);
+        const frame: Rect = .{
+            .x = view_rect.x + 6,
+            .y = view_rect.y + 6,
+            .w = width + 20,
+            .h = @as(i32, @intCast(line_count)) * line_height + 12,
+        };
         ui.panel(frame, theme.field, theme.border);
-        for (lines, 0..) |line, i| {
+        for (lines[0..line_count], 0..) |line, i| {
             const baseline = frame.y + 6 + @as(i32, @intCast(i)) * line_height + ui.fontAscent(.body);
             _ = rich_text.math(ui, line, .text, frame.x + 10, baseline, theme.text);
         }
@@ -799,35 +919,45 @@ pub const DescentView = struct {
     }
 
     fn drawSurfaceCard(self: *DescentView, ui: *Ui) void {
-        var buffer: [32]u8 = undefined;
+        var buffer: [64]u8 = undefined;
         ui.panel(right_card, theme.panel, theme.border);
         ui.text(right_x, 70, "Loss surface", .heading, theme.text);
-        // A network's surface comes out differently every time it is made.
-        if (self.scenario.modelKind() == null) {
-            if (ui.button(id(.new_surface), new_surface_rect, "New surface", .secondary, !self.isBusy())) self.build();
+        // A network comes out differently every time it is trained, and so
+        // does its surface.
+        if (!self.onModel()) {
+            if (ui.button(id(.new_run), new_run_rect, "New run", .secondary, !self.isBusy())) self.build();
         }
 
         switch (self.stage) {
-            .training => drawProgress(ui, "Training three networks", self.builder.?.progress()),
+            .training => drawProgress(ui, "Training the network", self.training.?.progress()),
             .measuring => drawProgress(ui, "Measuring the loss surface", @as(f32, @floatFromInt(self.descent.rows_sampled)) / descent_mod.grid),
-            .failed => ui.textCentered(view_rect, "This surface could not be made.", .body, theme.warning),
+            .failed => ui.textCentered(view_rect, self.failure, .body, theme.warning),
             .ready => {},
         }
         if (self.stage != .ready) return;
         const descent = &self.descent;
 
-        var landmark_buffer: [weight_plane.solution_count]surface_3d.Landmark = undefined;
+        // How much of the truth the picture of a network's training holds.
+        if (self.plane) |plane| {
+            const note = std.fmt.bufPrint(&buffer, "a slice holding {d:.0}% of the route", .{100.0 * plane.held}) catch "";
+            const heading_width = ui.textWidth("Loss surface", .heading);
+            ui.text(right_x + heading_width + 14, 70 + ui.textHeight(.heading) - ui.textHeight(.small) - 2, note, .small, theme.text_dim);
+        }
+
         self.surface.draw(ui, view_rect, .{
             .descent = descent,
             .next = self.nextStep(),
             .axes = if (descent.surface == .model) .{ "w1", "w2" } else null,
-            .landmarks = self.landmarks(&landmark_buffer),
+            .landmarks = self.landmarks(),
         });
 
-        // The model that the current place on the surface stands for.
+        // The model that the ball stands for.
         const content: model_inset.Content = switch (descent.surface) {
-            .model => |*model| .{ .model = model },
-            .plane => |plane| if (self.scenario == .digits) .{ .digits = plane } else .{ .points = .{ .plane = plane, .points = &self.points } },
+            .model => |*model| .{ .model = .{ .model = model, .w = descent.w } },
+            .plane => |plane| if (self.scenario == .digits)
+                .{ .digits = .{ .plane = plane, .recording = descent.steps } }
+            else
+                .{ .points = .{ .plane = plane, .recording = descent.steps, .points = &self.points } },
         };
         if (!descent.diverged) {
             self.drawGradient(ui);
@@ -835,7 +965,7 @@ pub const DescentView = struct {
             const caption_rect: Rect = .{ .x = inset_rect.x, .y = inset_rect.y + inset_rect.h + 1, .w = inset_rect.w, .h = 20 };
             ui.panel(caption_rect.inset(-1), theme.field, theme.border);
             ui.textCentered(caption_rect, content.caption(), .small, theme.text_dim);
-            self.inset.draw(ui, inset_rect, content, descent.w);
+            self.inset.draw(ui, inset_rect, content);
         }
 
         // Height scale: the colors of the surface, from lowest to highest loss.
